@@ -1,0 +1,18 @@
+{
+  "name": "imperio-muebles-v2",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npx vite --host 127.0.0.1",
+    "build": "npx vite build",
+    "preview": "npx vite preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "vite": "^5.4.0"
+  }
+}
