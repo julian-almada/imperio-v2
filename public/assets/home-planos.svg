@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 520" fill="none">
+  <g stroke="#2f5550" stroke-width="2" opacity=".8">
+    <rect x="86" y="76" width="310" height="362"/>
+    <line x1="190" y1="76" x2="190" y2="438"/>
+    <line x1="294" y1="76" x2="294" y2="438"/>
+    <line x1="86" y1="154" x2="396" y2="154"/>
+    <line x1="86" y1="315" x2="190" y2="315"/>
+    <line x1="294" y1="222" x2="396" y2="222"/>
+    <line x1="294" y1="288" x2="396" y2="288"/>
+    <line x1="294" y1="354" x2="396" y2="354"/>
+    <line x1="62" y1="76" x2="62" y2="438"/>
+    <line x1="54" y1="76" x2="70" y2="76"/>
+    <line x1="54" y1="438" x2="70" y2="438"/>
+    <line x1="86" y1="51" x2="396" y2="51"/>
+    <line x1="86" y1="43" x2="86" y2="59"/>
+    <line x1="396" y1="43" x2="396" y2="59"/>
+  </g>
+  <g stroke="#73847e" stroke-width="2">
+    <path d="M474 192h188v208H474z"/>
+    <path d="M500 218h136v182H500z"/>
+    <path d="M474 192l31-38h188l-31 38"/>
+    <path d="M662 192l31-38v208l-31 38"/>
+    <path d="M500 279h136M500 339h136"/>
+  </g>
+  <g fill="#2f5550" font-family="Arial" font-size="15">
+    <text x="25" y="270" transform="rotate(-90 25 270)">2020 mm</text>
+    <text x="210" y="38">1900 mm</text>
+    <text x="116" y="138">plano frontal</text>
+    <text x="515" y="434">mueble</text>
+  </g>
+</svg>
