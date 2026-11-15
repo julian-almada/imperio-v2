@@ -1,44 +1,136 @@
 import { BOARD } from "../domain.js";
+import { splitKitchenDoorModule } from "./kitchenDoors.js";
+import { fittingGuideLength } from "./mountingHardware.js";
+import { calculateMaterialsFromForm } from "./materialEngine.js";
+import { wardrobeMemberForm, wardrobeMembers } from "./wardrobeAssembly.js";
 
 const A4_VERTICAL = { width: 210, height: 297 };
 
+export function findMountingHoleConflicts(plans) {
+  return plans.flatMap(plan => {
+    const holes = (plan.operations || []).filter(operation => operation.type === "hole");
+    const result = [];
+    const rotated = ["side", "drawer-side", "floor-top"].includes(plan.kind);
+    const maxX = Number(rotated ? plan.width : plan.length);
+    const maxY = Number(rotated ? plan.length : plan.width);
+    for (const hole of holes) {
+      if (!/bisagra|gu[ií]a/i.test(hole.label || "")) continue;
+      const radius = Number(hole.diameter) / 2;
+      if (hole.x - radius < 0 || hole.y - radius < 0 || Number(hole.x) + radius > maxX || Number(hole.y) + radius > maxY) {
+        result.push({ planId: plan.id, title: plan.title, a: hole.id, b: "borde", labels: [hole.label, "Borde de pieza"] });
+      }
+    }
+    if (plan.cabinetMount) {
+      for (const hole of holes.filter(item => /base bisagra/i.test(item.label || ""))) {
+        const y = plan.length - hole.y;
+        for (const shelfTop of plan.cabinetMount.shelfTops) {
+          const radius = Number(hole.diameter) / 2;
+          if (y + radius > shelfTop && y - radius < shelfTop + BOARD.thickness) {
+            result.push({ planId: plan.id, title: plan.title, a: hole.id, b: `estante-${shelfTop}`, labels: [hole.label, "Estante"] });
+          }
+        }
+      }
+    }
+    for (let i = 0; i < holes.length; i++) {
+      for (let j = i + 1; j < holes.length; j++) {
+        const a = holes[i];
+        const b = holes[j];
+        if (![a, b].some(hole => /bisagra|gu[ií]a/i.test(hole.label || ""))) continue;
+        if (Math.hypot(a.x - b.x, a.y - b.y) < (Number(a.diameter) + Number(b.diameter)) / 2) {
+          result.push({ planId: plan.id, title: plan.title, a: a.id, b: b.id, labels: [a.label, b.label] });
+        }
+      }
+    }
+    return result;
+  });
+}
+
 export function generatePiecePlans(form, materials, edits = {}) {
+  const members = wardrobeMembers(form);
+  if (members.length) {
+    const primary = { ...form, wardrobePlacements: [] };
+    const plans = generatePiecePlans(primary, calculateMaterialsFromForm(primary), edits);
+    for (const member of members) {
+      const memberForm = wardrobeMemberForm(form, member);
+      const prefix = `vestidor:${member.id}:`;
+      const memberEdits = Object.fromEntries(Object.entries(edits).filter(([key]) => key.startsWith(prefix))
+        .map(([key, value]) => [key.slice(prefix.length), value]));
+      const label = member.snapshot.name || "Placard agregado";
+      const wall = member.wall === "lateral" ? "pared lateral" : "pared principal";
+      const memberPlans = generatePiecePlans(memberForm, calculateMaterialsFromForm(memberForm), memberEdits);
+      plans.push(...memberPlans.map(plan => ({
+        ...plan,
+        id: prefix + plan.id,
+        title: plan.kind === "front-plan" ? `${label} · ${wall} · ${member.x || 0} mm` : plan.title,
+        project: label,
+        memberPlacard: memberForm.placard
+      })));
+    }
+    return plans.map((plan, index) => ({ ...plan, number: index + 1 }));
+  }
+  const furnitureType = form?.selectedFurnitureType || "";
   const placard = form?.placard || {};
-  const pieces = ensureDividerPlanPieces(
+  const pieces = sortPlanPieces(ensureDividerPlanPieces(
     mergePlanPiecesByGeometry(expandPlanPieces([...(materials?.pieces || []), ...(materials?.backs || [])], placard)),
     placard
-  )
+  ), furnitureType)
     .filter(piece => isNumeric(piece.length) && isNumeric(piece.width))
     .map((piece, index) => {
       const id = makePlanId(piece, index);
       const base = {
         id,
         number: index + 1,
-        title: piece.item,
+        title: piece.hingeCount ? `${piece.item} ${piece.doorSwing === "right" ? "derecha" : "izquierda"}` : piece.item,
         project: form?.furniture?.type || "Mueble",
         color: piece.color || "-",
         quantity: piece.quantity || 1,
         length: Number(piece.length),
         width: Number(piece.width),
-        thickness: piece.item.toLowerCase().includes("fondo") ? 3 : BOARD.thickness,
+        thickness: piece.item.toLowerCase().includes("fondo") && piece.item !== "Fondo de placa isla" ? 3 : BOARD.thickness,
         sheet: A4_VERTICAL,
         front: needsFrontMark(piece.item),
         kind: classifyPiece(piece.item),
+        furnitureType,
         sideRole: piece.sideRole || getSideRole(piece.item),
         floorTopRole: piece.floorTopRole || getFloorTopRole(piece.item),
+        doorSwing: piece.doorSwing || getDoorSwing(piece.item),
+        hingeCount: piece.hingeCount,
+        cabinetMount: piece.cabinetMount,
+        sourceCellIndex: piece.sourceCellIndex,
+        hingeSide: piece.hingeSide,
         internalIndex: piece.internalIndex,
-        sourceDividerId: piece.sourceDividerId
+        sourceDividerId: piece.sourceDividerId,
+        sources: piece.sources || [],
+        sourceModuleId: piece.sources?.[0]?.sourceModuleId,
+        sourceModuleName: piece.sources?.[0]?.sourceModuleName,
+        sourceModuleType: piece.sources?.[0]?.sourceModuleType,
+        sourceModuleIndex: piece.sources?.[0]?.sourceModuleIndex,
+        sourceWallId: piece.sources?.[0]?.sourceWallId,
+        sourceModuleNames: Array.from(new Set(
+          (piece.sources || []).map(source => source.sourceModuleName).filter(Boolean)
+        )),
+        __placardCells: placard.cells || []
       };
 
       return {
         ...base,
+        manualNotches: furnitureType === "placard" ? (form.manualNotches || []).filter(notch =>
+          (notch.role && notch.role === base.floorTopRole) ||
+          (notch.shelfId && base.sources.some(source => source.sourceShelfId === notch.shelfId))
+        ) : [],
         operations: applyOperationEdits(id, createOperations(base, placard), edits[id])
       };
     });
 
+  const frontPlans = furnitureType === "cocina"
+    ? createKitchenFrontPlans(form)
+    : [createFrontPlan(form, placard, furnitureType)];
+  const numberedFrontPlans = frontPlans.map((plan, index) => ({ ...plan, number: index + 1 }));
+  const numberedPieces = pieces.map((plan, index) => ({ ...plan, number: numberedFrontPlans.length + index + 1 }));
+
   return [
-    createFrontPlan(form, placard),
-    ...pieces
+    ...numberedFrontPlans,
+    ...numberedPieces
   ];
 }
 
@@ -51,6 +143,9 @@ function mergePlanPiecesByGeometry(pieces) {
       Number(piece.width || 0),
       piece.sideRole || "",
       piece.floorTopRole || "",
+      piece.hingeCount ? piece.doorSwing : "",
+      piece.hingeCount || "",
+      JSON.stringify(piece.cabinetMount || null),
       piece.internalIndex || "",
       piece.sourceDividerId || ""
     ].join("|");
@@ -61,6 +156,7 @@ function mergePlanPiecesByGeometry(pieces) {
     }
     existing.quantity += Number(piece.quantity || 1);
     if (existing.color !== piece.color) existing.color = "Varios";
+    if (piece.sources?.length) existing.sources = [...(existing.sources || []), ...piece.sources];
   }
   return Array.from(map.values());
 }
@@ -144,9 +240,11 @@ function ensureDividerPlanPieces(pieces, placard = {}) {
   return [...pieces, ...missing];
 }
 
-function createFrontPlan(form, placard) {
-  const length = Number(placard.width || 1);
-  const width = Number(placard.height || 1);
+function createFrontPlan(form, placard, furnitureType = "placard") {
+  const isPlacard = furnitureType === "placard";
+  const furniture = form?.furniture || {};
+  const length = Number(isPlacard ? placard.width || 1 : furniture.width || 1);
+  const width = Number(isPlacard ? placard.height || 1 : furniture.height || 1);
   return {
     id: "plano-frontal-mueble",
     number: 0,
@@ -160,7 +258,8 @@ function createFrontPlan(form, placard) {
     sheet: length > width ? { width: 297, height: 210 } : A4_VERTICAL,
     front: false,
     kind: "front-plan",
-    cells: (placard.cells || []).map(cell => ({
+    furnitureType,
+    cells: (isPlacard ? placard.cells || [] : [{ id: "modulo-1", width: Math.max(1, length - BOARD.thickness * 2) }]).map(cell => ({
       id: cell.id,
       width: Number(cell.width || 1),
       shelves: cell.shelves || [],
@@ -174,7 +273,122 @@ function createFrontPlan(form, placard) {
   };
 }
 
+function createKitchenFrontPlans(form = {}) {
+  const layout = form.kitchenLayout || {};
+  const rawMode = layout.mode || "lineal";
+  const mode = rawMode === "isla" ? "lineal" : rawMode;
+  const includeIsland = Boolean(layout.includeIsland || rawMode === "isla");
+  const modules = Array.isArray(layout.modules) ? layout.modules.flatMap(splitKitchenDoorModule) : [];
+  const wallSpecs = [
+    {
+      id: "principal",
+      title: "Plano cocina - pared principal",
+      width: Number(layout.plannerWidth || form.furniture?.width || 3000),
+      height: Number(layout.plannerHeight || form.furniture?.height || 2400)
+    }
+  ];
+
+  if (mode === "l" || mode === "paredes") {
+    wallSpecs.push({
+      id: "lateral",
+      title: `Plano cocina - pared lateral ${layout.sideWallPosition === "izquierda" ? "izquierda" : "derecha"}`,
+      width: Number(layout.plannerSideWidth || 2400),
+      height: Number(layout.plannerSideHeight || layout.plannerHeight || form.furniture?.height || 2400)
+    });
+  }
+
+  if (includeIsland) {
+    wallSpecs.push({
+      id: "island",
+      title: "Plano cocina - isla, frente",
+      width: Number(layout.islandWidth || 1200),
+      height: Number(layout.islandHeight || 900),
+      depth: Number(layout.islandDepth || 560)
+    });
+    if (modules.some(module => module.wallId === "island" && module.rear)) {
+      wallSpecs.push({
+        ...wallSpecs[wallSpecs.length - 1],
+        id: "island-rear",
+        title: "Plano cocina - isla, contrafrente",
+        rearView: true
+      });
+    }
+  }
+
+  return wallSpecs.map((wall, index) => {
+    const wallModules = modules.filter(module => (module.wallId || "principal") === (wall.rearView ? "island" : wall.id));
+    return {
+      id: `plano-cocina-${wall.id}`,
+      number: index,
+      title: wall.title,
+      project: form?.furniture?.type || "Cocina",
+      color: "-",
+      quantity: 1,
+      length: Math.max(1, wall.width),
+      width: Math.max(1, wall.height),
+      thickness: BOARD.thickness,
+      sheet: wall.width > wall.height ? { width: 297, height: 210 } : A4_VERTICAL,
+      front: false,
+      kind: "kitchen-front-plan",
+      furnitureType: "cocina",
+      wall,
+      modules: wallModules.map(module => {
+        const face = (wall.rearView ? module.rear : module) || {};
+        return {
+          id: module.id,
+          type: module.type,
+          name: module.name,
+          x: wall.rearView ? wall.width - Number(module.x || 0) - Number(module.width || 1) : Number(module.x || 0),
+          y: Number(module.y || 0),
+          width: Number(module.width || 1),
+          height: Number(module.height || 1),
+          depth: Number(module.depth || wall.depth || form.furniture?.depth || 600),
+          doorCount: face.contentMode === "open" || face.contentMode === "drawers" ? 0 : Number(face.doorCount || 0),
+          drawerSmall: face.contentMode && face.contentMode !== "drawers" ? 0 : Number(face.drawerSmall || 0),
+          drawerLarge: face.contentMode && face.contentMode !== "drawers" ? 0 : Number(face.drawerLarge || 0),
+          shelves: Number(face.shelves || 0),
+          shelfTop: face.shelfTop ?? null,
+        boardBack: Boolean(wall.rearView && !module.rear && module.islandBack === "board")
+        };
+      }),
+      operations: []
+    };
+  });
+}
+
 function createOperations(plan, placard) {
+  if (plan.furnitureType && plan.furnitureType !== "placard") {
+    if (plan.cabinetMount) {
+      if (plan.cabinetMount.mounts) {
+        return plan.cabinetMount.mounts.flatMap(({ doorHeight, hingeCount, swing, fromRear, guideLength, guideLevels }) => {
+          const face = fromRear ? "trasera" : "delantera";
+          const xAt = offset => fromRear ? offset : plan.width - offset;
+          if (guideLength) {
+            return guideLevels.flatMap((y, index) => cabinetGuideFrontOffsets(guideLength)
+              .map((offset, hole) => makeHole(`guia-isla-${face}-${index + 1}-${hole + 1}`, xAt(offset), y, 2, `Guia cajon ${face}`)));
+          }
+          const inset = (plan.length - doorHeight) / 2;
+          return doorHingeLevelsFromBottom(doorHeight, hingeCount, swing).flatMap((level, index) =>
+            [20, 53].map((offset, hole) => makeHole(
+              `base-bisagra-${face}-${index + 1}-${hole + 1}`,
+              xAt(offset), Math.round(level) + inset, 2, `Base bisagra ${face}`
+            ))
+          );
+        });
+      }
+      const { doorHeight, hingeCount, swing, guideLength, guideLevels } = plan.cabinetMount;
+      if (guideLength) {
+        return guideLevels.flatMap((y, index) => cabinetGuideFrontOffsets(guideLength)
+          .map((offset, hole) => makeHole(`guia-cocina-${index + 1}-${hole + 1}`, plan.width - offset, y, 2, "Guia cajon"))
+          .filter(operation => operation.x > 0 && operation.x < plan.width));
+      }
+      const inset = (plan.length - doorHeight) / 2;
+      return doorHingeLevelsFromBottom(doorHeight, hingeCount, swing).flatMap((level, index) =>
+        [20, 53].map((offset, hole) => makeHole(`base-bisagra-${index + 1}-${hole + 1}`, plan.width - offset, Math.round(level) + inset, 2, "Base bisagra"))
+      );
+    }
+    return plan.kind === "door" && plan.hingeCount ? createDoorOperations(plan) : [];
+  }
   if (plan.kind === "side" && isTerminalSide(plan.title)) {
     return createTerminalSideOperations(plan, placard);
   }
@@ -192,6 +406,9 @@ function createOperations(plan, placard) {
   }
   if (plan.kind === "drawer-side") {
     return createDrawerSideOperations(plan);
+  }
+  if (plan.kind === "door") {
+    return createDoorOperations(plan, placard);
   }
 
   // Las demas reglas se van agregando pieza por pieza, revisadas desde la vista de planos.
@@ -253,6 +470,7 @@ function createTerminalSideOperations(plan, placard) {
     }
   }
 
+  addSideDoorHingeHoles(holes, plan, placard);
   return filterPlanOperations(holes, plan);
 }
 
@@ -306,6 +524,7 @@ function createInternalSideOperations(plan, placard) {
     }
   }
 
+  addSideDoorHingeHoles(holes, plan, placard);
   return filterPlanOperations(holes, plan);
 }
 
@@ -359,6 +578,7 @@ function createDividerSideOperations(plan, placard) {
     }
   }
 
+  addSideDoorHingeHoles(holes, plan, placard);
   return filterPlanOperations(holes, plan);
 }
 
@@ -377,6 +597,132 @@ function internalSideCells(plan, placard = {}) {
   const index = Number(plan.internalIndex || extractInternalIndex(plan.title) || 1);
   const cellIndex = (plan.sideRole || "").includes("left") ? index - 1 : index;
   return [cells[Math.min(cells.length - 1, Math.max(0, cellIndex))]].filter(Boolean);
+}
+
+function addSideDoorHingeHoles(holes, plan, placard = {}) {
+  if (placard.doors !== "batientes") return;
+  if (isDividerSide(plan.title)) return;
+  const sideRole = plan.sideRole || getSideRole(plan.title);
+  const supported = getSupportedDoorForSidePlan(plan, placard, sideRole);
+  if (!supported) return;
+
+  const doorHeight = Math.max(1, getUsefulPlacardHeight(placard) - 8);
+  const lateralHeight = Math.max(1, Number(plan.length || 1));
+  const overlayBottom = Math.max(0, (doorHeight - lateralHeight) / 2);
+  const hingeCount = doorHeight > 1700 || Number(supported.cell?.width || 0) > 500 ? 5 : 4;
+  const levelsFromBottom = adjustedDoorHingeLevelsForSide({ ...plan, __existingHoles: holes }, placard, supported, hingeCount);
+  const depth = Math.max(1, Number(plan.width || 1));
+  const xPositions = [20, 53].map(offsetFromFront => Math.max(1, depth - offsetFromFront));
+
+  levelsFromBottom.forEach((levelFromBottom, hingeIndex) => {
+    const baseY = Math.round(Math.max(1, Math.min(lateralHeight - 1, levelFromBottom - overlayBottom)));
+    const y = avoidHingeMinifixCollision(holes, xPositions, baseY, lateralHeight);
+    xPositions.forEach((x, pointIndex) => {
+      holes.push(makeHole(`bisagra-lateral-${supported.cellIndex + 1}-${supported.swing}-${hingeIndex + 1}-${pointIndex + 1}`, x, y, 2, "Bisagra puerta", {
+        hideDiameterLabel: hingeIndex > 0 || pointIndex > 0
+      }));
+    });
+  });
+}
+
+function avoidHingeMinifixCollision(holes, xPositions, y, lateralHeight) {
+  if (!hasHingeCollision(holes, xPositions, y)) return y;
+  const shift = y < lateralHeight * .35 ? 45 : y > lateralHeight * .65 ? -45 : y < lateralHeight / 2 ? 45 : -45;
+  const firstTry = Math.max(1, Math.min(lateralHeight - 1, y + shift));
+  if (!hasHingeCollision(holes, xPositions, firstTry)) return firstTry;
+  return Math.max(1, Math.min(lateralHeight - 1, y - shift));
+}
+
+function hasHingeCollision(holes, xPositions, y) {
+  return holes.some(hole => {
+    if (hole.type !== "hole" || Number(hole.diameter || 0) < 10) return false;
+    const sameDepth = xPositions.some(x => Math.abs(Number(hole.x || 0) - x) < 24);
+    return sameDepth && Math.abs(Number(hole.y || 0) - y) < 34;
+  });
+}
+
+function adjustedDoorHingeLevelsForSide(sidePlan, placard, supported, hingeCount) {
+  const doorHeight = Math.max(1, getUsefulPlacardHeight(placard) - 8);
+  const lateralHeight = Math.max(1, Number(sidePlan.length || 1));
+  const overlayBottom = Math.max(0, (doorHeight - lateralHeight) / 2);
+  const depth = Math.max(1, Number(sidePlan.width || 1));
+  const xPositions = [20, 53].map(offsetFromFront => Math.max(1, depth - offsetFromFront));
+
+  return doorHingeLevelsFromBottom(doorHeight, hingeCount, supported.swing).map(levelFromBottom => {
+    const baseY = Math.round(Math.max(1, Math.min(lateralHeight - 1, levelFromBottom - overlayBottom)));
+    return avoidHingeMinifixCollision(sidePlan.__existingHoles || [], xPositions, baseY, lateralHeight);
+  });
+}
+
+function adjustedDoorHingeLevelsForDoor(doorPlan, placard, hingeCount) {
+  const swing = doorPlan.doorSwing || getDoorSwing(doorPlan.title) || "left";
+  const fallback = doorHingeLevelsFromBottom(Number(doorPlan.width || 1), hingeCount, swing);
+  const sidePlan = makeDoorSupportSidePlan(doorPlan, placard, swing);
+  if (!sidePlan) return fallback;
+  const supported = getSupportedDoorForSidePlan(sidePlan, placard, sidePlan.sideRole);
+  if (!supported) return fallback;
+
+  const existingHoles = createSideOperationsWithoutDoor(sidePlan, placard);
+  const lateralHeight = Math.max(1, Number(sidePlan.length || 1));
+  const doorHeight = Math.max(1, getUsefulPlacardHeight(placard) - 8);
+  const overlayBottom = Math.max(0, (doorHeight - lateralHeight) / 2);
+  return adjustedDoorHingeLevelsForSide({ ...sidePlan, __existingHoles: existingHoles }, placard, supported, hingeCount)
+    .map(sideY => Math.round(Math.max(1, Math.min(doorHeight - 1, sideY + overlayBottom))));
+}
+
+function makeDoorSupportSidePlan(doorPlan, placard = {}, swing = "left") {
+  const cells = placard.cells || [];
+  const cellIndex = Math.max(0, Math.min(cells.length - 1, Number(doorPlan.sourceCellIndex || 0)));
+  const depth = getPlacardDepthRules(placard).internalBase || Number(placard.depth || 1);
+  const length = Math.max(1, getUsefulPlacardHeight(placard) - BOARD.thickness * 2);
+  if (!cells.length) return null;
+
+  if (swing === "left") {
+    if (cellIndex === 0) return { title: "Lateral terminal izquierdo", kind: "side", sideRole: "left", length, width: depth };
+    return { title: `Lateral interno ${cellIndex} - lado B`, kind: "side", sideRole: "internal-right", internalIndex: cellIndex, length, width: depth };
+  }
+
+  if (cellIndex === cells.length - 1) return { title: "Lateral terminal derecho", kind: "side", sideRole: "right", length, width: depth };
+  return { title: `Lateral interno ${cellIndex + 1} - lado A`, kind: "side", sideRole: "internal-left", internalIndex: cellIndex + 1, length, width: depth };
+}
+
+function createSideOperationsWithoutDoor(plan, placard) {
+  const safePlacard = { ...placard, doors: "sin" };
+  if (isTerminalSide(plan.title)) return createTerminalSideOperations(plan, safePlacard);
+  if (isInternalSide(plan.title)) return createInternalSideOperations(plan, safePlacard);
+  if (isDividerSide(plan.title)) return createDividerSideOperations(plan, safePlacard);
+  return [];
+}
+
+function getSupportedDoorForSidePlan(plan, placard = {}, sideRole = "") {
+  const cells = placard.cells || [];
+  if (!cells.length) return null;
+  const role = sideRole || plan.sideRole || getSideRole(plan.title);
+
+  if (role === "left") return doorForCellEdge(cells, 0, "left");
+  if (role === "right") return doorForCellEdge(cells, cells.length - 1, "right");
+  if (role === "internal-left") {
+    const index = Number(plan.internalIndex || extractInternalIndex(plan.title) || 1);
+    return doorForCellEdge(cells, index - 1, "right");
+  }
+  if (role === "internal-right") {
+    const index = Number(plan.internalIndex || extractInternalIndex(plan.title) || 1);
+    return doorForCellEdge(cells, index, "left");
+  }
+  return null;
+}
+
+function doorForCellEdge(cells, cellIndex, edge) {
+  const cell = cells[cellIndex];
+  if (!cell) return null;
+  const twoDoors = Number(cell.width || 0) > 563;
+  if (twoDoors) {
+    return { cell, cellIndex, swing: edge === "left" ? "left" : "right" };
+  }
+  if (cellIndex === 0 && edge === "left") return { cell, cellIndex, swing: "left" };
+  if (cellIndex === cells.length - 1 && edge === "right") return { cell, cellIndex, swing: "right" };
+  if (edge === "left") return { cell, cellIndex, swing: "left" };
+  return null;
 }
 
 function addFifteenMmCornerHoles(holes, plan, label) {
@@ -479,13 +825,14 @@ function getDividerX(divider, cell) {
 function getPlacardDepthRules(placard = {}) {
   const totalDepth = Number(placard.depth || 600);
   const internalBase = Math.max(1, totalDepth - (placard.doors === "corredizas" ? 100 : 0));
+  const componentBase = Math.max(1, internalBase - (placard.doors === "batientes" ? 20 : 0));
   return {
     internalBase,
-    internalShelf: Math.max(1, internalBase - 2),
-    drawer: Math.max(1, internalBase - 50),
-    drawerBack: Math.max(1, internalBase - 74),
-    organizerSide: Math.max(1, internalBase - 2),
-    organizerShelf: Math.max(1, internalBase - 4)
+    internalShelf: Math.max(1, componentBase - 2),
+    drawer: Math.max(1, componentBase - 50),
+    drawerBack: Math.max(1, componentBase - 74),
+    organizerSide: Math.max(1, componentBase - 2),
+    organizerShelf: Math.max(1, componentBase - 4)
   };
 }
 
@@ -520,15 +867,29 @@ function dedupeHoles(holes) {
 }
 
 function filterPlanOperations(operations, plan) {
+  const axes = getOperationAxesForPlan(plan);
   return dedupeHoles(operations).filter(operation => {
     if (operation.type !== "hole") return true;
     return (
       operation.x >= 0 &&
-      operation.x <= Number(plan.width || 0) &&
+      operation.x <= axes.xMax &&
       operation.y >= 0 &&
-      operation.y <= Number(plan.length || 0)
+      operation.y <= axes.yMax
     );
   });
+}
+
+function getOperationAxesForPlan(plan) {
+  if (plan.kind === "side" || plan.kind === "drawer-side" || plan.kind === "floor-top") {
+    return {
+      xMax: Number(plan.width || 1),
+      yMax: Number(plan.length || 1)
+    };
+  }
+  return {
+    xMax: Number(plan.length || 1),
+    yMax: Number(plan.width || 1)
+  };
 }
 
 function findBauleraYFromTop(placard = {}) {
@@ -649,12 +1010,85 @@ function createShelfOperations(plan) {
   }
   if (name.includes("estante extraible")) return createPulloutShelfOperations(plan);
   if (name.includes("estante botinero")) return createShoeShelfOperations(plan);
+  if (name.includes("piso baulera")) return createBauleraShelfOperations(plan);
   return [
     makeHole("izq-fondo", 9, 28, 20, "Estante"),
     makeHole("izq-frente", 9, Math.max(28, plan.width - 28), 20, "Estante"),
     makeHole("der-fondo", Math.max(9, plan.length - 9), 28, 20, "Estante"),
     makeHole("der-frente", Math.max(9, plan.length - 9), Math.max(28, plan.width - 28), 20, "Estante")
   ];
+}
+
+function sortPlanPieces(pieces, furnitureType = "") {
+  return [...pieces].sort((a, b) => {
+    if (furnitureType === "cocina") {
+      const moduleA = Number(a.sources?.[0]?.sourceModuleIndex ?? Number.MAX_SAFE_INTEGER);
+      const moduleB = Number(b.sources?.[0]?.sourceModuleIndex ?? Number.MAX_SAFE_INTEGER);
+      if (moduleA !== moduleB) return moduleA - moduleB;
+    }
+    const rankA = planPieceRank(a.item);
+    const rankB = planPieceRank(b.item);
+    if (rankA !== rankB) return rankA - rankB;
+    return String(a.item || "").localeCompare(String(b.item || ""), "es");
+  });
+}
+
+function planPieceRank(item) {
+  const name = String(item || "").toLowerCase();
+  if (name.includes("lateral terminal")) return 10;
+  if (name.includes("lateral interno") && !name.includes("division")) return 20;
+  if (name.includes("lateral divisor") || name.includes("division celda")) return 30;
+  if (name === "piso") return 40;
+  if (name === "techo") return 45;
+  if (name.includes("piso baulera")) return 50;
+  if (name.includes("estante ordenador")) return 60;
+  if (name.includes("estante")) return 70;
+  if (name.includes("lateral ordenador")) return 80;
+  if (name.includes("cajon")) return 90;
+  if (name.includes("puerta")) return 100;
+  if (name.includes("fondo")) return 110;
+  return 200;
+}
+
+function createBauleraShelfOperations(plan) {
+  const holes = createShelfOperations({ ...plan, title: "Estante" });
+  const dividerLines = getBauleraDividerLines(plan);
+
+  dividerLines.forEach((lineX, lineIndex) => {
+    [
+      { y: Math.max(1, Number(plan.width || 1) - 20), diameter: 8, label: "Tarugo lateral divisor" },
+      { y: Math.max(1, Number(plan.width || 1) - 50), diameter: 5, label: "Minifix lateral divisor" },
+      { y: Math.max(1, Number(plan.width || 1) - 100), diameter: 8, label: "Tarugo lateral divisor" },
+      { y: 50, diameter: 5, label: "Minifix lateral divisor" },
+      { y: 100, diameter: 8, label: "Tarugo lateral divisor" }
+    ].forEach((point, pointIndex) => {
+      holes.push(makeHole(`divisor-${lineIndex}-${pointIndex}`, lineX, point.y, point.diameter, point.label, {
+        hideDiameterLabel: pointIndex > 0 || lineIndex > 0
+      }));
+    });
+  });
+
+  return holes;
+}
+
+function getBauleraDividerLines(plan) {
+  const length = Number(plan.length || 0);
+  return (plan.sources || [])
+    .filter(source => source?.sourceRole === "baulera")
+    .flatMap(source => getDividersForSourceCell(source, plan))
+    .map(divider => {
+      const xStart = Number(divider.xStart || 0);
+      const xWidth = divider.xWidth === undefined ? length : Number(divider.xWidth || length);
+      const splitRatio = Math.max(.18, Math.min(.82, Number(divider.splitRatio || .5)));
+      return Math.round(xStart + xWidth * splitRatio);
+    })
+    .filter(value => Number.isFinite(value) && value > 0 && value < length);
+}
+
+function getDividersForSourceCell(source, plan) {
+  const cells = plan.__placardCells || [];
+  const cell = cells.find(item => item.id === source.sourceCellId) || cells[Number(source.sourceCellIndex || 0)];
+  return (cell?.organizers || []).filter(item => item.dividerOnly);
 }
 
 function createShoeShelfOperations(plan) {
@@ -706,6 +1140,48 @@ function createDrawerSideOperations(plan) {
     .filter(operation => operation.x > 0 && operation.x <= depth);
 }
 
+function createDoorOperations(plan, placard = {}) {
+  if (!plan.hingeCount && placard.doors !== "batientes") return [];
+  const doorWidth = Math.max(1, Number(plan.length || 1));
+  const doorHeight = Math.max(1, Number(plan.width || 1));
+  const swing = plan.doorSwing || getDoorSwing(plan.title) || "left";
+  const hingeCount = plan.hingeCount || (doorHeight > 1700 || doorWidth > 500 ? 5 : 4);
+  const hingeX = 23;
+  const screwX = 31;
+  if (plan.hingeCount && (doorWidth < 41 || doorHeight < 220)) return [];
+  const hingeLevels = plan.hingeCount ? doorHingeLevelsFromBottom(doorHeight, hingeCount, swing) : adjustedDoorHingeLevelsForDoor(plan, placard, hingeCount);
+  const operations = [];
+
+  hingeLevels.forEach((level, index) => {
+    operations.push(makeHole(`bisagra-${index + 1}-cazoleta`, hingeX, level, 35, "Cazoleta bisagra", {
+      hideDiameterLabel: index > 0
+    }));
+    operations.push(makeHole(`bisagra-${index + 1}-tornillo-a`, screwX, level - 22.5, 2, "Tornillos bisagra", {
+      hideDiameterLabel: true
+    }));
+    operations.push(makeHole(`bisagra-${index + 1}-tornillo-b`, screwX, level + 22.5, 2, "Tornillos bisagra", {
+      hideDiameterLabel: true
+    }));
+  });
+
+  return filterPlanOperations(operations, plan);
+}
+
+function distributeDoorHinges(height, count) {
+  const top = 80;
+  const bottom = Math.max(top + 80, Number(height || 1) - 60);
+  if (count <= 2) return [top, bottom];
+  const gap = (bottom - top) / (count - 1);
+  return Array.from({ length: count }, (_, index) => top + gap * index);
+}
+
+function doorHingeLevelsFromBottom(height, count, swing = "left") {
+  const verticalOffsetFromTop = swing === "right" ? 10 : 0;
+  return distributeDoorHinges(height, count)
+    .map(levelFromTop => Number(height || 1) - Math.min(Number(height || 1) - 12, Math.max(12, levelFromTop + verticalOffsetFromTop)))
+    .map(levelFromBottom => Math.min(Number(height || 1) - 12, Math.max(12, levelFromBottom)));
+}
+
 function applyOperationEdits(planId, operations, editMap = {}) {
   const deletedOperations = Array.isArray(editMap.__deletedOperations) ? editMap.__deletedOperations : [];
   const editedOperations = operations
@@ -728,9 +1204,7 @@ function makeHole(id, x, y, diameter, label, extra = {}) {
 }
 
 function chooseGuideLength(depth) {
-  const sizes = [300, 350, 400, 450, 500, 550, 600];
-  const useful = Number(depth || 0);
-  return sizes.filter(size => size <= useful + 20).pop() || sizes[0];
+  return fittingGuideLength(depth) ?? 300;
 }
 
 function cabinetGuideFrontOffsets(guideLength) {
@@ -780,12 +1254,21 @@ function proportionalLevels(length, factors) {
 
 function classifyPiece(item) {
   const name = String(item || "").toLowerCase();
+  if (name.includes("puerta")) return "door";
   if (name.includes("lateral cajon")) return "drawer-side";
   if (name.includes("lateral") && !name.includes("cajon")) return "side";
   if (name.includes("piso/techo") || name.includes("piso / techo") || name === "piso" || name === "techo") return "floor-top";
+  if (name.includes("piso baulera")) return "shelf";
   if (name.includes("estante")) return "shelf";
   if (name.includes("caño") || name.includes("cano")) return "perchero";
   return "piece";
+}
+
+function getDoorSwing(item) {
+  const name = String(item || "").toLowerCase();
+  if (name.includes("derecha")) return "right";
+  if (name.includes("izquierda")) return "left";
+  return "";
 }
 
 function getFloorTopRole(item) {

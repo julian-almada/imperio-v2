@@ -1,4 +1,5 @@
 import { BOARD } from "../domain.js";
+import { cutDimension } from "./cutDimensions.js";
 
 const SHEET_LENGTH = BOARD.sheetLength;
 const SHEET_WIDTH = BOARD.sheetWidth;
@@ -37,8 +38,8 @@ function expandBoardItems(items) {
     .flatMap(item => Array.from({ length: Math.max(0, Math.ceil(Number(item.quantity || 0))) }).map((_, index) => ({
       id: `${item.key}-${index}`,
       item: item.item,
-      length: Math.ceil(Number(item.length)),
-      width: Math.ceil(Number(item.width)),
+      length: cutDimension(item.length),
+      width: cutDimension(item.width),
       color: item.color || "Blanco - Aglomerado 18mm"
     })))
     .sort((a, b) => (b.length * b.width) - (a.length * a.width));
@@ -50,7 +51,7 @@ function isBoardPiece(item) {
   const width = Number(item.width);
   if (!Number.isFinite(length) || !Number.isFinite(width)) return false;
   if (name.includes("caño") || name.includes("cano") || name.includes("filo")) return false;
-  return length > 0 && width > 0;
+  return cutDimension(length) > 0 && cutDimension(width) > 0;
 }
 
 function groupByColor(items) {
@@ -68,9 +69,14 @@ function packPieces(pieces, orientation) {
   const oversized = [];
 
   pieces.forEach(piece => {
-    const oriented = orientPiece(piece, orientation);
+    const oriented = orientation === "free"
+      ? [piece, { ...piece, length: piece.width, width: piece.length, rotated: true }]
+        .filter(fitsSheet)
+        .sort((a, b) => b.length - a.length)
+        .map(option => ({ ...option, rotated: Boolean(option.rotated) }))
+      : [orientPiece(piece, orientation)].filter(Boolean);
 
-    if (!oriented) {
+    if (!oriented.length) {
       oversized.push(piece);
       return;
     }
@@ -108,12 +114,6 @@ function orientPiece(piece, orientation) {
   const normal = { ...piece, rotated: false };
   const rotated = { ...piece, length: piece.width, width: piece.length, rotated: true };
 
-  if (orientation === "free") {
-    const options = [normal, rotated].filter(fitsSheet);
-    if (!options.length) return null;
-    return options.sort((a, b) => b.length - a.length)[0];
-  }
-
   if (orientation === "grain-horizontal") {
     const chosen = piece.length >= piece.width ? normal : rotated;
     return fitsSheet(chosen) ? chosen : null;
@@ -148,21 +148,21 @@ function createBoard(number) {
   };
 }
 
-function placeInBoard(board, piece) {
+function placeInBoard(board, options) {
   for (const shelf of board.shelves) {
-    const shelfHeight = Math.max(shelf.height, piece.width);
     const usedHeightWithoutShelf = board.shelves.reduce((sum, item) => sum + (item === shelf ? 0 : item.height), 0);
-    const fitsHeight = usedHeightWithoutShelf + shelfHeight <= SHEET_WIDTH;
-    const fitsLength = shelf.usedLength + piece.length <= SHEET_LENGTH;
-
-    if (fitsHeight && fitsLength) {
+    const piece = options.find(option =>
+      usedHeightWithoutShelf + Math.max(shelf.height, option.width) <= SHEET_WIDTH
+      && shelf.usedLength + option.length <= SHEET_LENGTH
+    );
+    if (piece) {
       const placement = {
         ...piece,
         x: shelf.usedLength,
         y: shelf.y,
         board: board.number
       };
-      shelf.height = shelfHeight;
+      shelf.height = Math.max(shelf.height, piece.width);
       shelf.usedLength += piece.length;
       shelf.placements.push(placement);
       board.placements.push(placement);
@@ -172,7 +172,8 @@ function placeInBoard(board, piece) {
   }
 
   const usedHeight = board.shelves.reduce((sum, shelf) => sum + shelf.height, 0);
-  if (usedHeight + piece.width > SHEET_WIDTH) return false;
+  const piece = options.find(option => usedHeight + option.width <= SHEET_WIDTH);
+  if (!piece) return false;
 
   const shelf = { y: usedHeight, height: piece.width, usedLength: piece.length, placements: [] };
   const placement = {

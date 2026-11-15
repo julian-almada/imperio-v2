@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createPortal } from "react-dom";
 import { calculateMaterialsFromForm } from "./engine/materialEngine.js";
 import { calculateBoardOptimization } from "./engine/optimizationEngine.js";
 import {
@@ -6,15 +8,114 @@ import {
   findProductForMaterial,
   loadStoredCatalog,
   loadStoredPriceMap,
+  loadStoredPriceFavorites,
+  materialPreferenceGroup,
   materialKey,
   parsePriceXlsx,
   saveStoredCatalog,
   saveStoredPriceMap,
+  saveStoredPriceFavorites,
   searchCatalog
 } from "./engine/priceEngine.js";
-import { generatePiecePlans } from "./engine/planEngine.js";
+import { findMountingHoleConflicts, generatePiecePlans } from "./engine/planEngine.js";
+import { checkCabinetMountingSpace, findCabinetOpeningConflicts, fittingGuideLength } from "./engine/mountingHardware.js";
+import { cabinetSurveyPieces, cornerNotch, overlapsSurveyRect, suggestShelfPosition, suggestSurveyResize, suggestSurveyShift, suggestVerticalClearance, surveyRect } from "./engine/siteSurvey.js";
+import { exportSurveyPhotos, importSurveyPhotos, saveSurveyPhotos, loadSurveyPhoto, withPhotoAlignments } from "./engine/surveyPhotos.js";
+import { buildAiImagePrompt, buildProjectReferenceSvg, createProjectPackageBlob } from "./engine/exportEngine.js";
+import { readProjectBackup } from "./engine/projectImport.js";
+import { splitKitchenDoorModule } from "./engine/kitchenDoors.js";
+import { proposeBaseCabinets, suggestPhotoFinish } from "./engine/photoDesign.js";
+import CompanyView from "./CompanyView.jsx";
+import CompanyChat from "./CompanyChat.jsx";
 
 const BOARD_THICKNESS = 18.5;
+const SECTION_GUIDES = {
+  home: ["Inicia una ficha nueva para registrar un trabajo o abre un proyecto desde Biblioteca.", "El recorrido sigue por Editor, Produccion y Planos."],
+  brief: ["Carga el cliente y agrega los ambientes con sus medidas y fotos.", "En Instalaciones y Obstaculos, agrega una ubicacion por elemento y elige la pared correspondiente."],
+  newFurniture: ["Selecciona el tipo de mueble. Para varios modulos de cocina, elige Cocina completa.", "Confirma las medidas iniciales y abre el editor para hacer los ajustes."],
+  placardEditor: ["Define las medidas y las celdas. Selecciona un espacio para agregar piezas o una pieza para modificarla.", "Consulta Relevamiento de pared para ver interferencias, o Conjunto de placares en 3D para ubicar muebles guardados."],
+  genericEditor: ["En cocina, elige una pared y agrega un modelo estandar. Selecciona el modulo para cambiar sus medidas, frente o posicion.", "Abre Cocina completa en 3D para revisar el conjunto. Los muebles con editor simple se configuran desde sus medidas y terminaciones."],
+  production: ["Carga la lista de precios y revisa los productos elegidos y las cantidades a comprar.", "Ajusta la veta y la mano de obra antes de guardar o descargar."],
+  plans: ["Elige una pieza y revisa sus cotas y operaciones. Guarda el plano o usa Guardar todo para que los cambios salgan en el PDF.", "Las marcas de mocheta son cortes manuales; el pedido conserva el rectangulo completo."],
+  libraryFurniture: ["Busca por nombre o numero para abrir un mueble guardado.", "En un proyecto de cocina, usa Agregar mueble guardado para incorporarlo al conjunto."],
+  libraryPrices: ["Carga tu lista y busca por codigo o descripcion.", "Marca prioridades para sugerir productos dentro de su grupo."],
+  libraryColors: ["Busca un material, carga su imagen y define si tiene veta.", "Produccion usa esa orientacion como valor inicial de optimizacion."]
+};
+const RoomScene = React.lazy(() => import("./RoomScene.jsx"));
+const DEFAULT_COLOR = "Blanco - Aglomerado 18mm";
+const SESSION_KEY = "imperio-v2-session";
+const USERS_KEY = "imperio-v2-users";
+const LEGACY_USERS_KEY = "imperioUsuariosLocales";
+const LEGACY_SESSION_KEY = "imperioSesionLocal";
+const LIBRARY_PROJECTS_KEY = "imperio-v2-library-projects";
+const LIBRARY_FURNITURE_KEY = "imperio-v2-library-furniture";
+const PROJECT_COUNTER_KEY = "imperio-v2-project-counter";
+const MELAMINE_IMAGE_DB = "imperio-v2-melamine-images";
+const MELAMINE_IMAGE_STORE = "images";
+const MELAMINE_META_KEY = "imperio-v2-melamine-meta";
+const PLAN_DIMENSION_MODE_PREFIX = "imperio-v2-plan-dimension-mode";
+const PLAN_DIMENSION_MODES = ["chain", "origin", "iram", "compact", "table", "none"];
+import { cloud, cloudUser } from "./state/cloud.js";
+
+const DEV_AUTH_BYPASS = import.meta.env.DEV && !cloud;
+const DEV_SESSION = {
+  email: "desarrollo@imperiomuebles.local",
+  firstName: "Julian",
+  lastName: "Almada",
+  phone: "",
+  development: true
+};
+const MASISA_SWATCH_BASE = "https://www.masisa.com/hs-fs/hubfs/Sitio%20web%202024/P%C3%A1gina%20Melaminas/Colores%20con%20sellos";
+const MELAMINE_SWATCHES = [
+  ["Acacia Arena", "Acacia-Arena"],
+  ["Aluminio", "Aluminio"],
+  ["Azul Acero", "Azul-Acero"],
+  ["Blanco", "Blanco-SW"],
+  ["Boreal", "Boreal"],
+  ["Bosco", "Bosco"],
+  ["Carvalo", "Carvalo"],
+  ["Castaño Blanco", "Castano-Blanco"],
+  ["Cava", "Cava"],
+  ["Cedro", "Cedro"],
+  ["Cerezo", "Cerezo"],
+  ["Ciprés Dorado", "Cipres-Dorado"],
+  ["Coigüe Chocolate", "Coigue-Chocolate"],
+  ["Coigüe", "Coigue"],
+  ["Colina", "Colina"],
+  ["Concreto Metropolitan", "concreto"],
+  ["Cumbre", "Cumbre"],
+  ["Enigma", "Enigma"],
+  ["Fresno Humo", "Fresno-Humo"],
+  ["Grafito", "Grafito"],
+  ["Gres", "Gres"],
+  ["Gris Ceniza", "Gris-Ceniza"],
+  ["Gris Grafito", "Gris-Grafito"],
+  ["Laricina", "Laricina"],
+  ["Lino Textil", "Lino"],
+  ["Lino", "Lino"],
+  ["Magma", "Magma"],
+  ["Manglar", "Manglar"],
+  ["Negro", "Negro"],
+  ["Nogal Africano", "Nogal-africano"],
+  ["Nogal Amazónico", "Nogal-amazonico"],
+  ["Nogal Biloba", "Nogal-Biloba"],
+  ["Olmo Alpino", "Olmo-Alpino"],
+  ["Pacífico", "Pacifico"],
+  ["Peral", "Peral-1"],
+  ["Roble Antracita", "Roble-Antracita-"],
+  ["Roble Moro", "Roble-Moro"],
+  ["Roble Santana", "Roble-Santana"],
+  ["Rojo", "Rojo"],
+  ["Sahara", "Sahara"],
+  ["Santorini", "Santorini"],
+  ["Savia", "Savia"],
+  ["Sierra", "Sierra"],
+  ["Terracota Charyn", "Terracota-Charyn"],
+  ["Uyuni", "Uyuni"],
+  ["Valle", "Valle"],
+  ["Verde Glaciar", "Verde-glaciar"],
+  ["Visón", "Vison"]
+].map(([name, slug]) => ({ name, slug, key: normalizeLooseText(name) }));
 
 const TUTORIAL_STEPS = [
   ["01", "Crea la ficha", "Carga cliente, ambiente, medidas generales, instalaciones, obstaculos, fotos y observaciones."],
@@ -67,6 +168,33 @@ const DEFAULT_FORM = {
     interior: "",
     details: ""
   },
+  kitchenLayout: {
+    mode: "lineal",
+    wallView: "principal",
+    plannerWidth: 3000,
+    plannerHeight: 2400,
+    plannerSideWidth: 2400,
+    plannerSideHeight: 2400,
+    sideWallPosition: "derecha",
+    includeIsland: false,
+    islandWidth: 1200,
+    islandDepth: 560,
+    islandHeight: 900,
+    plannerBase: true,
+    plannerUpper: true,
+    plannerPantry: false,
+    plannerEscobero: false,
+    plannerCorner: false,
+    plannerBaseCount: 0,
+    plannerUpperCount: 0,
+    plannerPantryCount: 0,
+    plannerEscoberoCount: 0,
+    plannerArmarioCount: 0,
+    plannerMicrowaveCount: 0,
+    plannerOvenCount: 0,
+    selectedModuleId: "",
+    modules: []
+  },
   selectedFurnitureType: "",
   placard: {
     width: 1800,
@@ -112,6 +240,12 @@ const FURNITURE_TYPES = [
     parts: ["Celdas", "Puertas", "Cajones", "Percheros"]
   },
   {
+    id: "cocina",
+    title: "Cocina completa",
+    description: "Para armar bajos, alacenas, despenseros, escoberos, islas y varias paredes dentro del mismo ambiente.",
+    parts: ["Modulos", "Paredes", "Isla", "Colores"]
+  },
+  {
     id: "bajoMesada",
     title: "Bajo mesada",
     description: "Modulo bajo de cocina o lavadero. Puede llevar puertas, cajones, patas, zocalo y estantes.",
@@ -155,6 +289,94 @@ const FURNITURE_TYPES = [
   }
 ];
 
+const KITCHEN_EDITOR_TYPES = ["cocina"];
+const KITCHEN_MODULE_TYPES = ["bajoMesada", "alacena", "despensero", "escobero", "armario", "esquinero", "portaMicroondas", "portaHorno"];
+const COMPOSITION_FURNITURE_TYPES = [...KITCHEN_EDITOR_TYPES, ...KITCHEN_MODULE_TYPES];
+const KITCHEN_MODULE_PRESETS = {
+  bajoMesada: { title: "Bajo mesada", width: 600, height: 720, depth: 560, zone: "base", doors: 1, shelves: 1 },
+  alacena: { title: "Alacena", width: 600, height: 600, depth: 330, zone: "upper", doors: 1, shelves: 1 },
+  despensero: { title: "Despensero", width: 600, height: 1900, depth: 560, zone: "tall", doors: 1, shelves: 4 },
+  escobero: { title: "Escobero", width: 400, height: 1900, depth: 560, zone: "tall", doors: 1, shelves: 2 },
+  armario: { title: "Armario", width: 600, height: 1400, depth: 560, zone: "tall", doors: 1, shelves: 3 },
+  esquinero: { title: "Mueble esquinero", width: 900, height: 720, depth: 900, zone: "base", doors: 1, shelves: 1 },
+  portaMicroondas: { title: "Porta microondas", width: 600, height: 400, depth: 330, zone: "upper", doors: 0, shelves: 1 },
+  portaHorno: { title: "Porta horno", width: 600, height: 1400, depth: 560, zone: "tall", doors: 0, shelves: 2 }
+};
+const KITCHEN_STANDARD_WIDTHS = [1200, 1000, 900, 800, 700, 600, 500, 450, 400, 300, 250, 200];
+const KITCHEN_MODELS = [
+  { id: "base-doors", type: "bajoMesada", label: "Bajo con puertas" },
+  { id: "base-drawers", type: "bajoMesada", label: "Bajo cajonera", contentMode: "drawers", doorCount: 0, shelves: 0, drawerSmall: 3, drawerLarge: 1 },
+  { id: "sink", type: "bajoMesada", label: "Bajo para pileta", width: 800, doorCount: 2, shelves: 0 },
+  { id: "base-oven", type: "portaHorno", label: "Bajo porta horno", height: 720, zone: "base", shelves: 0 },
+  { id: "upper-doors", type: "alacena", label: "Alacena con puertas" },
+  { id: "upper-open", type: "alacena", label: "Alacena abierta", contentMode: "open", doorCount: 0 },
+  { id: "microwave", type: "portaMicroondas", label: "Alacena porta microondas" },
+  { id: "pantry", type: "despensero", label: "Despensero completo" },
+  { id: "broom", type: "escobero", label: "Escobero con división", internalDivider: true },
+  { id: "short", type: "armario", label: "Armario bajo", height: 900 },
+  { id: "oven", type: "portaHorno", label: "Columna porta horno" },
+  { id: "corner", type: "esquinero", label: "Esquinero básico" }
+];
+const KITCHEN_WIDTH_OPTIONS = [200, 250, 300, 400, 450, 500, 600, 700, 800, 900, 1000, 1200];
+const KITCHEN_HEIGHT_OPTIONS = {
+  bajoMesada: [720],
+  alacena: [300, 600, 900],
+  despensero: [1500, 1900],
+  escobero: [1900],
+  armario: [900, 1200, 1400],
+  esquinero: [720],
+  portaMicroondas: [400, 600],
+  portaHorno: [1200, 1400]
+};
+const KITCHEN_DEPTH_OPTIONS = {
+  bajoMesada: [300, 560],
+  alacena: [330, 500],
+  despensero: [300, 560],
+  escobero: [300, 560],
+  armario: [300, 560],
+  esquinero: [560, 900],
+  portaMicroondas: [330, 500],
+  portaHorno: [560]
+};
+const KITCHEN_DRAWER_PRESETS = [
+  { id: "doors", label: "Puertas", small: 0, large: 0, mode: "doors" },
+  { id: "1g3c", label: "1 grande + 3 chicos", small: 3, large: 1, mode: "drawers" },
+  { id: "2g1c", label: "2 grandes + 1 chico", small: 1, large: 2, mode: "drawers" },
+  { id: "5c", label: "5 chicos", small: 5, large: 0, mode: "drawers" }
+];
+const KITCHEN_CONTENT_MODES = {
+  bajoMesada: ["doors", "drawers", "open"],
+  alacena: ["doors", "open"],
+  despensero: ["doors", "drawers", "open"],
+  escobero: ["doors", "open"],
+  armario: ["doors", "drawers", "open"],
+  esquinero: ["doors", "open"],
+  portaMicroondas: ["open"],
+  portaHorno: ["open"]
+};
+const KITCHEN_CONTENT_MODE_LABELS = {
+  doors: "Puertas",
+  drawers: "Cajones",
+  open: "Abierto / estantes"
+};
+const KITCHEN_ROOM_HEIGHT = 2400;
+const KITCHEN_UPPER_BOTTOM_MIN = 1500;
+const VIEW_LABELS = {
+  home: "Inicio",
+  brief: "Ficha de trabajo",
+  newFurniture: "Nuevo mueble",
+  placardEditor: "Editor de placard",
+  genericEditor: "Editor de modulos",
+  production: "Produccion",
+  plans: "Planos",
+  libraryFurniture: "Biblioteca de muebles",
+  libraryPrices: "Precios y materiales",
+  libraryColors: "Colores de melamina"
+};
+function furnitureTitleFor(typeId, fallback = "mueble") {
+  return FURNITURE_TYPES.find(type => type.id === typeId)?.title || KITCHEN_MODULE_PRESETS[typeId]?.title || fallback;
+}
+
 class AppErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -194,10 +416,81 @@ class AppErrorBoundary extends React.Component {
 
 export default function App() {
   const [view, setView] = useState("home");
+  const [viewHistory, setViewHistory] = useState([]);
+  const [session, setSession] = useState(() => cloud ? null : loadSession() || (DEV_AUTH_BYPASS ? DEV_SESSION : null));
+  useEffect(() => {
+    if (!cloud) return;
+    const { data: { subscription } } = cloud.auth.onAuthStateChange((_event, current) => {
+      setSession(cloudUser(current));
+    });
+    return () => subscription.unsubscribe();
+  }, []);
   const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [sectionHelp, setSectionHelp] = useState("");
+  const [dismissedGuides, setDismissedGuides] = useState({});
+  const [darkTheme, setDarkTheme] = useState(() => localStorage.getItem("imperio-v2-theme") === "dark");
+  const [openMenu, setOpenMenu] = useState(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [saveAsDraft, setSaveAsDraft] = useState(null);
+  const [appDialog, setAppDialog] = useState(null);
+  const downloadInProgress = React.useRef(false);
   const [form, setForm] = useState(() => loadForm());
   const [undoStack, setUndoStack] = useState([]);
-  const selectedFurnitureTitle = FURNITURE_TYPES.find(type => type.id === form.selectedFurnitureType)?.title || "mueble";
+  const selectedFurnitureTitle = furnitureTitleFor(form.selectedFurnitureType);
+
+  useEffect(() => {
+    localStorage.setItem("imperio-v2-theme", darkTheme ? "dark" : "light");
+  }, [darkTheme]);
+
+  useEffect(() => {
+    function closeMenus(event) {
+      if (event.key && event.key !== "Escape") return;
+      setOpenMenu(null);
+    }
+
+    window.addEventListener("click", closeMenus);
+    window.addEventListener("keydown", closeMenus);
+    return () => {
+      window.removeEventListener("click", closeMenus);
+      window.removeEventListener("keydown", closeMenus);
+    };
+  }, []);
+
+  useEffect(() => {
+    function showNotice(event) {
+      setAppDialog({
+        title: event.detail?.title || "Atencion",
+        message: event.detail?.message || "No se pudo completar la accion.",
+        confirmLabel: "Entendido"
+      });
+    }
+
+    window.addEventListener("imperio:notice", showNotice);
+    return () => window.removeEventListener("imperio:notice", showNotice);
+  }, []);
+
+  function navigate(nextView) {
+    if (!nextView || nextView === view) {
+      setOpenMenu(null);
+      return;
+    }
+    setViewHistory(history => [...history.slice(-30), view]);
+    setOpenMenu(null);
+    setMobileNavOpen(false);
+    setView(nextView);
+  }
+
+  function goBackView() {
+    setViewHistory(history => {
+      const nextHistory = [...history];
+      const previous = nextHistory.pop();
+      if (previous) {
+        setOpenMenu(null);
+        setView(previous);
+      }
+      return nextHistory;
+    });
+  }
 
   function save(nextForm, options = {}) {
     const shouldRecord = options.record !== false;
@@ -226,35 +519,409 @@ export default function App() {
     });
   }
 
+  function saveCurrentProject() {
+    const next = ensureProjectIdentity({ ...form, environments: withPhotoAlignments(form.environments) });
+    save(next, { record: false });
+    const materials = calculateMaterialsFromForm(next);
+    const optimization = calculateBoardOptimization(materials, { ...buildOptimizationSettingsFromMelamine(materials, loadMelamineMetaSnapshot(), loadStoredCatalog()), ...next.productionSettings?.orientation });
+    const budget = calculateBudget({ ...next.productionSettings, materials, optimization, catalog: loadStoredCatalog(), priceMap: loadStoredPriceMap(), priceFavorites: loadStoredPriceFavorites() });
+    saveProjectToLibrary(next, { materials, optimization, budget });
+    saveFurnitureToLibrary(next, { materials });
+  }
+
+  function resetToNewProject() {
+    save(cloneDefaultForm());
+    setAppDialog(null);
+    navigate("brief");
+  }
+
+  function newProject() {
+    setOpenMenu(null);
+    setMobileNavOpen(false);
+    if (!hasProjectWork(form)) {
+      resetToNewProject();
+      return;
+    }
+    setAppDialog({
+      title: "Crear un proyecto nuevo",
+      message: "Hay un proyecto o mueble en curso. Si continuas, la ficha actual se reemplazara por una nueva.",
+      confirmLabel: "Crear proyecto",
+      cancelLabel: "Cancelar",
+      tone: "warning",
+      onConfirm: resetToNewProject
+    });
+  }
+
+  function newStandaloneFurniture() {
+    const next = cloneDefaultForm();
+    next.projectName = "Mueble suelto";
+    save(next);
+    navigate("newFurniture");
+  }
+
+  function saveAsProject() {
+    setOpenMenu(null);
+    setSaveAsDraft({
+      projectName: form.projectName || "",
+      reference: form.projectReference || "",
+      notes: form.saveNotes || ""
+    });
+  }
+
+  function confirmSaveAsProject(values = {}) {
+    const cleanName = String(values.projectName || "").trim();
+    const next = ensureProjectIdentity({
+      ...form,
+      companyProject: null,
+      environments: withPhotoAlignments(form.environments),
+      projectNumber: "",
+      projectName: cleanName || (form.projectName ? `Copia - ${form.projectName}` : "Copia de proyecto"),
+      projectReference: String(values.reference || "").trim(),
+      saveNotes: String(values.notes || "").trim()
+    });
+    save(next, { record: false });
+    const materials = calculateMaterialsFromForm(next);
+    const optimization = calculateBoardOptimization(materials, { ...buildOptimizationSettingsFromMelamine(materials, loadMelamineMetaSnapshot(), loadStoredCatalog()), ...next.productionSettings?.orientation });
+    const budget = calculateBudget({ ...next.productionSettings, materials, optimization, catalog: loadStoredCatalog(), priceMap: loadStoredPriceMap(), priceFavorites: loadStoredPriceFavorites() });
+    saveProjectToLibrary(next, { materials, optimization, budget });
+    saveFurnitureToLibrary(next, { materials });
+    setSaveAsDraft(null);
+  }
+
+  async function downloadFullProjectPackage(options) {
+    if (downloadInProgress.current) return;
+    downloadInProgress.current = true;
+    try {
+      await buildAndDownloadProjectPackage(options);
+    } catch (error) {
+      console.error(error);
+      setAppDialog({
+        title: "No se pudo descargar el proyecto",
+        message: error instanceof Error ? error.message : "Intenta descargar el proyecto nuevamente.",
+        confirmLabel: "Entendido"
+      });
+    } finally {
+      downloadInProgress.current = false;
+    }
+  }
+
+  async function buildAndDownloadProjectPackage({ saveToLibrary = true } = {}) {
+    const packagedForm = ensureProjectIdentity({ ...form, environments: withPhotoAlignments(form.environments) });
+    save(packagedForm, { record: false });
+    const clientName = [packagedForm.client?.firstName, packagedForm.client?.lastName].filter(Boolean).join("-") || "sin-cliente";
+    const materials = calculateMaterialsFromForm(packagedForm);
+    const optimization = calculateBoardOptimization(materials, { ...buildOptimizationSettingsFromMelamine(materials, loadMelamineMetaSnapshot(), loadStoredCatalog()), ...packagedForm.productionSettings?.orientation });
+    const catalog = loadStoredCatalog();
+    const priceMap = loadStoredPriceMap();
+    const budget = calculateBudget({ ...packagedForm.productionSettings, materials, optimization, catalog, priceMap, priceFavorites: loadStoredPriceFavorites() });
+    const planEdits = packagedForm.planEdits || {};
+    const dimensionMode = loadUserPlanDimensionMode(session);
+    const plans = generatePiecePlans(packagedForm, materials, planEdits).map(plan => ({ ...plan, projectNumber: packagedForm.projectNumber }));
+    const renderedPlanSvgs = renderPlanSvgsForExport(plans, packagedForm.placard || DEFAULT_FORM.placard, planEdits, dimensionMode);
+    const aiClientImage = [loadAiClientRender(packagedForm.projectNumber), loadAiClientRender(form.projectNumber || "0")]
+      .find(image => image?.dataUrl && (image.signature === aiRenderSignature(packagedForm) || image.signature === aiRenderSignature(form))) || null;
+    if (saveToLibrary) {
+      saveProjectToLibrary(packagedForm, { materials, optimization, budget });
+      saveFurnitureToLibrary(packagedForm, { materials });
+    }
+    const surveyPhotos = await exportSurveyPhotos(packagedForm.environments).catch(() => {
+      setAppDialog({ title: "Fotos no incluidas", message: "No se pudieron leer las fotos del relevamiento. El resto del proyecto se descargará normalmente.", confirmLabel: "Entendido" });
+      return {};
+    });
+    const blob = await createProjectPackageBlob({ form: packagedForm, materials, optimization, budget, plans, renderedPlanSvgs, aiClientImage, surveyPhotos });
+    const fileName = `imperio-proyecto-${packagedForm.projectNumber}-${clientName}-${new Date().toISOString().slice(0, 10)}.zip`.toLowerCase();
+    downloadBlobFile(fileName, blob);
+  }
+
+  function downloadProjectOnly() {
+    return downloadFullProjectPackage({ saveToLibrary: false });
+  }
+
+  function saveAndDownloadProject() {
+    return downloadFullProjectPackage({ saveToLibrary: true });
+  }
+
+  async function importProjectJson(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const imported = await readProjectBackup(file);
+      const packaged = imported?.schema === "imperio-v2-project-package";
+      const source = packaged ? imported.form : imported;
+      if (!source || typeof source !== "object" || Array.isArray(source) || !("selectedFurnitureType" in source || "client" in source)) {
+        throw new Error("Proyecto no valido");
+      }
+      const next = normalizeImportedForm(source);
+      delete next.companyProject;
+      if (packaged && imported.surveyPhotos && typeof imported.surveyPhotos === "object") {
+        next.environments = await importSurveyPhotos(next.environments, imported.surveyPhotos);
+      }
+      save(next);
+      navigate("brief");
+    } catch (error) {
+      console.error(error);
+      setAppDialog({
+        title: "No se pudo importar",
+        message: "Selecciona el ZIP original descargado de Imperio Muebles o el archivo proyecto.json.",
+        confirmLabel: "Entendido"
+      });
+    }
+  }
+
+  function editorViewForCurrentFurniture(targetForm = form) {
+    if (!targetForm.selectedFurnitureType) return "newFurniture";
+    return targetForm.selectedFurnitureType === "placard" ? "placardEditor" : "genericEditor";
+  }
+
+  async function openCompanyProject(project) {
+    const source = project.data?.form;
+    if (!source || typeof source !== "object" || Array.isArray(source)) throw new Error("El proyecto compartido no contiene una ficha valida.");
+    const next = normalizeImportedForm(source);
+    next.environments = await importSurveyPhotos(next.environments, project.data.surveyPhotos || {});
+    next.companyProject = { id: project.id, company_id: project.company_id, revision: project.revision };
+    const open = () => { save(next); navigate("brief"); };
+    if (!hasProjectWork(form)) return open();
+    setAppDialog({
+      title: "Abrir proyecto compartido",
+      message: "Se reemplazara la ficha actual. Cancela si primero necesitas guardar sus cambios.",
+      confirmLabel: "Abrir proyecto",
+      cancelLabel: "Cancelar",
+      onConfirm: open
+    });
+  }
+
+  function openCurrentEditor() {
+    navigate(editorViewForCurrentFurniture());
+  }
+
+  const isWorkspaceView = view !== "home";
+  const currentViewLabel = VIEW_LABELS[view] || "Vista de trabajo";
+  const guideKey = `imperio-v2-section-guide:${session?.email || "local"}:${view}`;
+  const guideVisible = Boolean(SECTION_GUIDES[view] && !tutorialOpen && !appDialog && !saveAsDraft &&
+    (sectionHelp === view || (!dismissedGuides[guideKey] && !localStorage.getItem(guideKey))));
+
+  function closeSectionGuide() {
+    setDismissedGuides(current => ({ ...current, [guideKey]: true }));
+    try { localStorage.setItem(guideKey, "seen"); } catch {}
+    setSectionHelp("");
+  }
+
+  if (!session) {
+    return <AuthView onLogin={setSession} />;
+  }
+
   return (
-    <>
+    <div className={darkTheme ? "app-shell theme-dark" : "app-shell"}>
       <header className="portal-header">
-        <a className="portal-logo" href="#" aria-label="Imperio Muebles System" onClick={(event) => { event.preventDefault(); setView("home"); }}>
+        <a className="portal-logo" href="#" aria-label="Imperio Muebles System" onClick={(event) => { event.preventDefault(); navigate("home"); }}>
           <img src="/assets/sin-fondo.png" alt="Imperio Muebles" />
         </a>
-        <nav className="portal-nav" aria-label="Principal">
-          <button type="button" className={view === "home" ? "active nav-button" : "nav-button"} onClick={() => setView("home")}>Inicio</button>
-          <button type="button" className={view === "brief" ? "active nav-button" : "nav-button"} onClick={() => setView("brief")}>Ficha de trabajo</button>
-          <button type="button" className={view === "newFurniture" ? "active nav-button" : "nav-button"} onClick={() => setView("newFurniture")}>Nuevo mueble</button>
-          {form.selectedFurnitureType === "placard" ? <button type="button" className={view === "placardEditor" ? "active nav-button" : "nav-button"} onClick={() => setView("placardEditor")}>Editor</button> : null}
-          <button type="button" className={view === "production" ? "active nav-button" : "nav-button"} onClick={() => setView("production")}>Produccion</button>
-          <button type="button" className={view === "plans" ? "active nav-button" : "nav-button"} onClick={() => setView("plans")}>Planos</button>
+        <button
+          type="button"
+          className={mobileNavOpen ? "mobile-nav-toggle is-open" : "mobile-nav-toggle"}
+          onClick={() => { setMobileNavOpen(value => !value); setOpenMenu(null); }}
+          aria-expanded={mobileNavOpen}
+          aria-label={mobileNavOpen ? "Cerrar navegacion" : "Abrir navegacion"}
+        >
+          <span />
+          <span />
+          <span />
+        </button>
+        <nav
+          className={mobileNavOpen ? "portal-nav program-nav mobile-open" : "portal-nav program-nav"}
+          aria-label="Principal"
+          onClick={event => {
+            if (event.target.closest(".program-menu-panel button")) setMobileNavOpen(false);
+          }}
+        >
+          <button type="button" className="nav-button nav-back-button" onClick={goBackView} disabled={!viewHistory.length} title="Volver atras">←</button>
+          <NavMenu id="archivo" title="Archivo" active={view === "home" || view === "brief"} openMenu={openMenu} setOpenMenu={setOpenMenu}>
+            <button type="button" onClick={newProject}>Nuevo proyecto</button>
+            <button type="button" onClick={newStandaloneFurniture}>Nuevo mueble</button>
+            <button type="button" onClick={saveCurrentProject}>Guardar</button>
+            <button type="button" onClick={saveAsProject}>Guardar como</button>
+            <button type="button" onClick={downloadProjectOnly}>Descargar proyecto</button>
+            <button type="button" onClick={saveAndDownloadProject}>Guardar y descargar</button>
+            <button type="button" onClick={() => document.getElementById("project-import-json")?.click()}>Importar proyecto</button>
+            <input id="project-import-json" className="hidden-file-input" type="file" accept=".json,.zip,application/json,application/zip" onChange={importProjectJson} />
+          </NavMenu>
+
+          <NavMenu id="proyecto" title="Proyecto" active={["brief", "newFurniture", "placardEditor", "genericEditor", "production", "plans"].includes(view)} openMenu={openMenu} setOpenMenu={setOpenMenu}>
+            <button type="button" onClick={() => navigate("home")}>Inicio</button>
+            <button type="button" onClick={() => navigate("brief")}>Ficha de trabajo</button>
+            <button type="button" onClick={() => navigate("newFurniture")}>Agregar mueble al proyecto</button>
+            <button type="button" onClick={openCurrentEditor}>Abrir editor activo</button>
+            <button type="button" onClick={() => navigate("production")}>Producción</button>
+            <button type="button" onClick={() => navigate("plans")}>Planos</button>
+          </NavMenu>
+
+          <NavMenu id="biblioteca" title="Biblioteca" active={["libraryFurniture", "libraryPrices", "libraryColors"].includes(view)} openMenu={openMenu} setOpenMenu={setOpenMenu}>
+            <button type="button" onClick={() => navigate("libraryFurniture")}>Proyectos y muebles guardados</button>
+            <button type="button" onClick={() => navigate("libraryPrices")}>Precios y materiales</button>
+            <button type="button" onClick={() => navigate("libraryColors")}>Colores de melamina</button>
+          </NavMenu>
+
+          <NavMenu id="empresa" title="Empresa" openMenu={openMenu} setOpenMenu={setOpenMenu}>
+            <button type="button" onClick={() => navigate("companyProjects")}>Proyectos compartidos</button>
+            <button type="button" onClick={() => navigate("companyMessages")}>Comunicaciones</button>
+            <button type="button" onClick={() => navigate("companyInventory")}>Inventario</button>
+            <button type="button" onClick={() => navigate("companyFinance")}>Finanzas</button>
+            <button type="button" onClick={() => logout(setSession)}>Cerrar sesion</button>
+          </NavMenu>
+
+          <button type="button" className={darkTheme ? "nav-button theme-toggle is-dark" : "nav-button theme-toggle"} onClick={() => setDarkTheme(value => !value)} aria-label="Cambiar tema" title={darkTheme ? "Tema oscuro" : "Tema claro"}>
+            <span className="theme-icon theme-sun" aria-hidden="true">☼</span>
+            <span className="theme-toggle-track"><span className="theme-toggle-thumb" /></span>
+            <span className="theme-icon theme-moon" aria-hidden="true">◐</span>
+          </button>
         </nav>
       </header>
 
+      {isWorkspaceView ? (
+        <CommandToolbar
+          view={view}
+          currentViewLabel={currentViewLabel}
+          form={form}
+          selectedFurnitureTitle={selectedFurnitureTitle}
+          canUndo={undoStack.length > 0}
+          onUndo={undoLastAction}
+          onSave={saveCurrentProject}
+          onSaveAs={saveAsProject}
+          onDownload={downloadProjectOnly}
+          onSaveDownload={saveAndDownloadProject}
+          onOpenEditor={openCurrentEditor}
+          onGoProduction={() => navigate("production")}
+          onGoPlans={() => navigate("plans")}
+          onThemeToggle={() => setDarkTheme(value => !value)}
+          onHelp={SECTION_GUIDES[view] ? () => setSectionHelp(view) : null}
+          darkTheme={darkTheme}
+        />
+      ) : null}
+
       <main className={view === "home" ? "home-main" : "portal-main"}>
-        <AppErrorBoundary resetKey={`${view}-${undoStack.length}`} onUndo={undoLastAction}>
-          {view === "home" ? <Home onStart={() => setView("brief")} onTutorial={() => setTutorialOpen(true)} /> : null}
-          {view === "brief" ? <WorkBrief form={form} save={save} onNext={() => setView("newFurniture")} /> : null}
-          {view === "newFurniture" ? <NewFurniture form={form} save={save} openEditor={() => setView(form.selectedFurnitureType === "placard" ? "placardEditor" : "newFurniture")} /> : null}
-          {view === "placardEditor" ? <PlacardEditor form={form} save={save} onUndo={undoLastAction} canUndo={undoStack.length > 0} /> : null}
-          {view === "production" ? <Production form={form} onBack={() => setView(form.selectedFurnitureType === "placard" ? "placardEditor" : "newFurniture")} onPlans={() => setView("plans")} /> : null}
-          {view === "plans" ? <PlansView form={form} onBack={() => setView("production")} /> : null}
-        </AppErrorBoundary>
+        {isWorkspaceView ? (
+          <section className="professional-stage">
+              {viewHistory.length ? (
+                <div className="section-back-row">
+                  <button type="button" className="section-back-button" onClick={goBackView} title="Volver a la pantalla anterior">
+                    <span aria-hidden="true">‹</span>
+                    Volver
+                  </button>
+                </div>
+              ) : null}
+              <AppErrorBoundary resetKey={`${view}-${undoStack.length}`} onUndo={undoLastAction}>
+                {view === "brief" ? <WorkBrief form={form} save={save} onNext={() => navigate("newFurniture")}
+                  onPhotoDesign={next => {
+                    const open = () => { save(next); navigate("genericEditor"); };
+                    if (!form.selectedFurnitureType) return open();
+                    setAppDialog({ title: "Reemplazar el diseno actual", message: "La propuesta reemplaza los muebles del editor actual.",
+                      confirmLabel: "Abrir propuesta", cancelLabel: "Cancelar", onConfirm: open });
+                  }} /> : null}
+                {view === "newFurniture" ? <NewFurniture form={form} save={save} openEditor={openCurrentEditor} /> : null}
+                {view === "placardEditor" ? <PlacardEditor form={form} save={save} onUndo={undoLastAction} canUndo={undoStack.length > 0} onBrief={() => navigate("brief")} onNext={() => navigate("production")} /> : null}
+                {view === "genericEditor" ? <GenericFurnitureEditor form={form} save={save} onBrief={() => navigate("brief")} onNext={() => navigate("production")} onLibrary={() => navigate("libraryFurniture")} /> : null}
+                {view === "production" ? <Production form={form} onSettings={productionSettings => save({ ...form, productionSettings }, { record: false })} onBrief={() => navigate("brief")} onBack={openCurrentEditor} onPlans={() => navigate("plans")} onDownloadProject={downloadProjectOnly} onSaveAndDownloadProject={saveAndDownloadProject} /> : null}
+                {view === "plans" ? <PlansView form={form} session={session}
+                  onSavePlans={(planEdits, savedPlanIds) => save({ ...form, planEdits, savedPlanIds }, { record: false })}
+                  onBrief={() => navigate("brief")} onBack={() => navigate("production")} /> : null}
+                {view.startsWith("library") ? <LibraryView view={view} form={form} save={save} setView={navigate} /> : null}
+                {view.startsWith("company") ? <CompanyView client={cloud} user={session}
+                  section={view.slice("company".length).toLowerCase()} form={form} project={form.companyProject}
+                  onOpen={openCompanyProject} onSaved={project => save({
+                    ...form, companyProject: { id: project.id, company_id: project.company_id, revision: project.revision }
+                  }, { record: false })} /> : null}
+              </AppErrorBoundary>
+          </section>
+        ) : (
+          <AppErrorBoundary resetKey={`${view}-${undoStack.length}`} onUndo={undoLastAction}>
+            <Home onStart={() => navigate("brief")} onProjects={() => navigate("libraryFurniture")} onTutorial={() => setTutorialOpen(true)} />
+          </AppErrorBoundary>
+        )}
       </main>
 
+      {isWorkspaceView ? <StatusBar form={form} view={view} currentViewLabel={currentViewLabel} selectedFurnitureTitle={selectedFurnitureTitle} /> : null}
+
       {tutorialOpen ? <Tutorial onClose={() => setTutorialOpen(false)} /> : null}
-    </>
+      {guideVisible ? <SectionGuide title={currentViewLabel} steps={SECTION_GUIDES[view]} onClose={closeSectionGuide} /> : null}
+      {saveAsDraft ? (
+        <SaveAsModal
+          draft={saveAsDraft}
+          onChange={setSaveAsDraft}
+          onClose={() => setSaveAsDraft(null)}
+          onSave={confirmSaveAsProject}
+        />
+      ) : null}
+      {cloud && session?.id && <CompanyChat key={session.id} client={cloud} user={session} />}
+      {appDialog ? <AppDialog dialog={appDialog} onClose={() => setAppDialog(null)} /> : null}
+    </div>
+  );
+}
+
+function SectionGuide({ title, steps, onClose }) {
+  return (
+    <div className="app-modal-backdrop" role="presentation">
+      <article className="app-modal app-dialog" role="dialog" aria-modal="true" aria-labelledby="section-guide-title"
+        onKeyDown={event => {
+          if (event.key === "Escape") onClose();
+          if (event.key === "Tab") event.preventDefault();
+        }}>
+        <h2 id="section-guide-title">{title}</h2>
+        <ol>{steps.map(step => <li key={step}>{step}</li>)}</ol>
+        <div className="modal-actions"><button type="button" autoFocus onClick={onClose}>Entendido</button></div>
+      </article>
+    </div>
+  );
+}
+
+function AppDialog({ dialog, onClose }) {
+  function confirmDialog() {
+    if (dialog.onConfirm) dialog.onConfirm();
+    else onClose();
+  }
+
+  return (
+    <div className="app-modal-backdrop" onClick={onClose} role="presentation">
+      <article className={`app-modal app-dialog ${dialog.tone === "warning" ? "is-warning" : ""}`} onClick={event => event.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="app-dialog-title">
+        <span className="kicker">Imperio Muebles</span>
+        <h2 id="app-dialog-title">{dialog.title}</h2>
+        <p>{dialog.message}</p>
+        <div className="modal-actions">
+          {dialog.cancelLabel ? <button type="button" className="secondary" onClick={onClose}>{dialog.cancelLabel}</button> : null}
+          <button type="button" onClick={confirmDialog}>{dialog.confirmLabel || "Aceptar"}</button>
+        </div>
+      </article>
+    </div>
+  );
+}
+
+function SaveAsModal({ draft, onChange, onClose, onSave }) {
+  function update(key, value) {
+    onChange({ ...draft, [key]: value });
+  }
+
+  return (
+    <div className="app-modal-backdrop" onClick={onClose}>
+      <article className="app-modal save-as-modal" onClick={event => event.stopPropagation()}>
+        <button type="button" className="app-modal-close" onClick={onClose} aria-label="Cerrar">×</button>
+        <span className="kicker">Archivo</span>
+        <h2>Guardar como</h2>
+        <p>Guardá una copia con otro nombre. Los datos son útiles para encontrarla después, pero no son obligatorios.</p>
+        <label>Nombre del proyecto
+          <input value={draft.projectName} onChange={event => update("projectName", event.target.value)} placeholder="Ej: Cocina casa centro" autoFocus />
+        </label>
+        <label>Referencia
+          <input value={draft.reference} onChange={event => update("reference", event.target.value)} placeholder="Cliente, ambiente, pedido o seña" />
+        </label>
+        <label>Notas
+          <textarea value={draft.notes} onChange={event => update("notes", event.target.value)} placeholder="Detalle corto para reconocer esta copia." />
+        </label>
+        <div className="modal-actions">
+          <button type="button" className="secondary" onClick={onClose}>Cancelar</button>
+          <button type="button" onClick={() => onSave(draft)}>Guardar copia</button>
+        </div>
+      </article>
+    </div>
   );
 }
 
@@ -265,8 +932,10 @@ function loadForm() {
     return {
       ...DEFAULT_FORM,
       ...saved,
+      wardrobePlacements: hydrateWardrobePlacements(saved.wardrobePlacements),
       client: { ...DEFAULT_FORM.client, ...(saved.client || {}) },
       furniture: { ...DEFAULT_FORM.furniture, ...(saved.furniture || {}) },
+      kitchenLayout: normalizeKitchenLayout(saved.kitchenLayout, saved),
       placard: { ...DEFAULT_FORM.placard, ...(saved.placard || {}) },
       installations: { ...DEFAULT_FORM.installations, ...(saved.installations || {}) },
       obstacles: { ...DEFAULT_FORM.obstacles, ...(saved.obstacles || {}) },
@@ -277,7 +946,1127 @@ function loadForm() {
   }
 }
 
-function Home({ onStart, onTutorial }) {
+function aiRenderStorageKey(projectNumber) {
+  return `imperio-v2-ai-client-render-${formatProjectNumber(projectNumber || "0")}`;
+}
+
+function aiRenderSignature(form = {}) {
+  const placard = form.placard || {};
+  const furniture = form.furniture || {};
+  return JSON.stringify({
+    referenceVersion: 2,
+    type: form.selectedFurnitureType || furniture.type || "",
+    projectName: form.projectName || "",
+    furniture,
+    kitchenLayout: form.selectedFurnitureType === "placard" ? undefined : form.kitchenLayout,
+    placard: {
+      width: placard.width,
+      height: placard.height,
+      depth: placard.depth,
+      doors: placard.doors,
+      doorCount: placard.doorCount,
+      cells: placard.cells
+    }
+  });
+}
+
+function loadAiClientRender(projectNumber) {
+  try {
+    return JSON.parse(localStorage.getItem(aiRenderStorageKey(projectNumber)) || "null");
+  } catch {
+    return null;
+  }
+}
+
+function saveAiClientRender(projectNumber, payload) {
+  localStorage.setItem(aiRenderStorageKey(projectNumber), JSON.stringify(payload));
+}
+
+async function generateAiClientRender(form, projectNumber, photoReferences) {
+  const safeProjectNumber = formatProjectNumber(projectNumber || form?.projectNumber || "0");
+  const prompt = buildAiImagePrompt({ form, projectNumber: safeProjectNumber });
+  const referenceImage = photoReferences?.composition ||
+    await svgToPngDataUrl(buildProjectReferenceSvg({ form, projectNumber: safeProjectNumber }));
+  let response;
+  try {
+    response = await fetch("/.netlify/functions/generate-client-render", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt,
+        referenceImage,
+        roomPhoto: photoReferences?.original,
+        projectNumber: safeProjectNumber
+      })
+    });
+  } catch {
+    throw new Error("No se pudo conectar con la funcion de IA. En local usá Netlify Dev o probalo en la pagina subida con OPENAI_API_KEY configurada.");
+  }
+  const contentType = response.headers.get("content-type") || "";
+  const data = contentType.includes("application/json") ? await response.json().catch(() => ({})) : {};
+  if (!response.ok) {
+    throw new Error(data.error || getAiRenderErrorMessage(response.status));
+  }
+  if (!data.imageDataUrl) {
+    throw new Error("La funcion de IA respondio, pero no devolvio una imagen. Revisá la configuracion de OPENAI_API_KEY en Netlify.");
+  }
+  const payload = {
+    dataUrl: data.imageDataUrl,
+    prompt,
+    model: data.model || "",
+    createdAt: new Date().toISOString(),
+    signature: aiRenderSignature(form)
+  };
+  saveAiClientRender(safeProjectNumber, payload);
+  return payload;
+}
+
+function getAiRenderErrorMessage(status) {
+  if (status === 404) {
+    return "No se encontro la funcion de IA. Si estas en local con npm run dev, usá Netlify Dev para correr tambien las funciones.";
+  }
+  if (status === 503) {
+    return "Falta configurar OPENAI_API_KEY en Netlify para generar la imagen IA.";
+  }
+  return "No se pudo generar la imagen IA. Revisá que la funcion de Netlify este publicada y que OPENAI_API_KEY este configurada.";
+}
+
+function svgToPngDataUrl(svg) {
+  return new Promise((resolve, reject) => {
+    const match = svg.match(/<svg[^>]*width="([\d.]+)"[^>]*height="([\d.]+)"/i);
+    const width = Math.round(Number(match?.[1] || 900));
+    const height = Math.round(Number(match?.[2] || 620));
+    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const image = new Image();
+    image.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, width, height);
+      context.drawImage(image, 0, 0, width, height);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL("image/png"));
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("No se pudo preparar la referencia visual."));
+    };
+    image.src = url;
+  });
+}
+
+function cloneDefaultForm() {
+  return JSON.parse(JSON.stringify(DEFAULT_FORM));
+}
+
+function hasProjectWork(form = {}) {
+  const hasText = value => String(value ?? "").trim().length > 0;
+  const clientHasData = Object.values(form.client || {}).some(hasText);
+  const furnitureHasData = Object.values(form.furniture || {}).some(hasText);
+  const environmentsHaveData = (form.environments || []).length > 1 || (form.environments || []).some((environment, index) => {
+    const defaultName = `Ambiente ${index + 1}`;
+    return hasText(environment.type)
+      || hasText(environment.totalHeight)
+      || hasText(environment.totalWidth)
+      || hasText(environment.availableDepth)
+      || hasText(environment.floorLevel)
+      || (Array.isArray(environment.photos) && environment.photos.length > 0)
+      || (hasText(environment.name) && environment.name !== defaultName);
+  });
+  const technicalDataExists = [form.installations, form.obstacles].some(group => (
+    Object.values(group || {}).some(item => Boolean(item?.active) || hasText(item?.measurements))
+  ));
+  const kitchenHasData = Array.isArray(form.kitchenLayout?.modules) && form.kitchenLayout.modules.length > 0;
+  const placardWasEdited = JSON.stringify(form.placard || {}) !== JSON.stringify(DEFAULT_FORM.placard);
+
+  return Boolean(
+    hasText(form.projectNumber)
+    || hasText(form.projectName)
+    || hasText(form.projectReference)
+    || hasText(form.saveNotes)
+    || hasText(form.selectedFurnitureType)
+    || hasText(form.observations)
+    || clientHasData
+    || furnitureHasData
+    || environmentsHaveData
+    || technicalDataExists
+    || kitchenHasData
+    || placardWasEdited
+  );
+}
+
+function showAppNotice(message, title = "Atencion") {
+  window.dispatchEvent(new CustomEvent("imperio:notice", { detail: { title, message } }));
+}
+
+function normalizeImportedForm(imported) {
+  const safe = imported && typeof imported === "object" ? imported : {};
+  return {
+    ...cloneDefaultForm(),
+    ...safe,
+    wardrobePlacements: hydrateWardrobePlacements(safe.wardrobePlacements),
+    client: { ...DEFAULT_FORM.client, ...(safe.client || {}) },
+    furniture: { ...DEFAULT_FORM.furniture, ...(safe.furniture || {}) },
+    kitchenLayout: normalizeKitchenLayout(safe.kitchenLayout, safe),
+    placard: { ...DEFAULT_FORM.placard, ...(safe.placard || {}) },
+    installations: { ...DEFAULT_FORM.installations, ...(safe.installations || {}) },
+    obstacles: { ...DEFAULT_FORM.obstacles, ...(safe.obstacles || {}) },
+    environments: safe.environments?.length ? safe.environments : [EMPTY_ENVIRONMENT]
+  };
+}
+
+function normalizeKitchenLayout(layout = {}, form = {}) {
+  const rawModules = Array.isArray(layout.modules) ? layout.modules : [];
+  const rawMode = layout.mode || "lineal";
+  return {
+    mode: rawMode === "isla" ? "lineal" : rawMode,
+    wallView: layout.wallView || "principal",
+    surveyEnvironmentId: layout.surveyEnvironmentId || "",
+    plannerWidth: Number(layout.plannerWidth || form.furniture?.width || 3000),
+    plannerHeight: Number(layout.plannerHeight || form.furniture?.height || KITCHEN_ROOM_HEIGHT),
+    plannerSideWidth: Number(layout.plannerSideWidth || 2400),
+    plannerSideHeight: Number(layout.plannerSideHeight || layout.plannerHeight || form.furniture?.height || KITCHEN_ROOM_HEIGHT),
+    sideWallPosition: layout.sideWallPosition || "derecha",
+    includeIsland: Boolean(layout.includeIsland || rawMode === "isla"),
+    islandWidth: Number(layout.islandWidth || 1200),
+    islandDepth: Number(layout.islandDepth || 560),
+    islandHeight: Number(layout.islandHeight || 900),
+    plannerBase: layout.plannerBase !== false,
+    plannerUpper: layout.plannerUpper !== false,
+    plannerPantry: Boolean(layout.plannerPantry),
+    plannerEscobero: Boolean(layout.plannerEscobero),
+    plannerCorner: Boolean(layout.plannerCorner),
+    plannerBaseCount: Math.max(0, Number(layout.plannerBaseCount || 0)),
+    plannerUpperCount: Math.max(0, Number(layout.plannerUpperCount || 0)),
+    plannerPantryCount: Math.max(0, Number(layout.plannerPantryCount || 0)),
+    plannerEscoberoCount: Math.max(0, Number(layout.plannerEscoberoCount || 0)),
+    plannerArmarioCount: Math.max(0, Number(layout.plannerArmarioCount || 0)),
+    plannerMicrowaveCount: Math.max(0, Number(layout.plannerMicrowaveCount || 0)),
+    plannerOvenCount: Math.max(0, Number(layout.plannerOvenCount || 0)),
+    selectedModuleId: layout.selectedModuleId || rawModules[0]?.id || "",
+    modules: ensureUniqueKitchenModuleIds(rawModules.map((module, index) => normalizeKitchenModule(module, index, form)).flatMap(splitKitchenDoorModule))
+  };
+}
+
+function normalizeKitchenModule(module = {}, index = 0, form = {}) {
+  const type = module.type || form.selectedFurnitureType || "bajoMesada";
+  const preset = KITCHEN_MODULE_PRESETS[type] || KITCHEN_MODULE_PRESETS.bajoMesada;
+  const width = Number(module.width || preset.width);
+  const height = Number(module.height || preset.height);
+  const depth = Number(module.depth || preset.depth);
+  const frontColor = module.frontColor || form.furniture?.color || DEFAULT_COLOR;
+  const interiorColor = module.interiorColor || form.furniture?.interior || DEFAULT_COLOR;
+  const doorCount = Number(module.doorCount ?? (preset.doors ? defaultDoorCountForModule(type, width) : 0));
+  return {
+    id: module.id || uniqueKitchenModuleId(type, index),
+    type,
+    name: module.name || `${preset.title} ${index + 1}`,
+    width,
+    height,
+    depth,
+    x: Number(module.x ?? index * width),
+    y: Number(module.y ?? defaultKitchenModuleY(type, height)),
+    zone: module.zone || preset.zone,
+    wallId: module.wallId || "principal",
+    frontColor,
+    interiorColor,
+    exteriorColor: module.exteriorColor || frontColor,
+    handles: module.handles || form.furniture?.handles || "manija",
+    doorCount,
+    modelId: module.modelId || "",
+    internalDivider: Boolean(module.internalDivider),
+    rear: module.wallId === "island" && type === "bajoMesada" ? module.rear || null : null,
+    islandBack: module.islandBack === "board" ? "board" : "none",
+    shelves: Number(module.shelves ?? preset.shelves ?? 1),
+    shelfTop: module.shelfTop != null ? clamp(Number(module.shelfTop) || 0, BOARD_THICKNESS, Math.max(BOARD_THICKNESS, height - 2 * BOARD_THICKNESS)) : null,
+    drawerSmall: Number(module.drawerSmall || 0),
+    drawerLarge: Number(module.drawerLarge || 0),
+    contentMode: module.contentMode || defaultKitchenContentMode({ ...module, doorCount }),
+    visibleLeft: Boolean(module.visibleLeft),
+    visibleRight: Boolean(module.visibleRight),
+    visibleTop: Boolean(module.visibleTop),
+    notes: module.notes || ""
+  };
+}
+
+function uniqueKitchenModuleId(type = "modulo", index = 0) {
+  const suffix = Math.random().toString(36).slice(2, 8);
+  return `mod-${String(type).replace(/[^a-z0-9]/gi, "").toLowerCase()}-${Date.now()}-${index}-${suffix}`;
+}
+
+function ensureUniqueKitchenModuleIds(modules = []) {
+  const used = new Set();
+  return modules.map((module, index) => {
+    let id = String(module.id || "");
+    if (!id || used.has(id)) id = uniqueKitchenModuleId(module.type || "modulo", index);
+    used.add(id);
+    return { ...module, id };
+  });
+}
+
+function makeKitchenModule(type = "bajoMesada", index = 0, form = {}) {
+  const preset = KITCHEN_MODULE_PRESETS[type] || KITCHEN_MODULE_PRESETS.bajoMesada;
+  const width = Number(preset.width);
+  const module = normalizeKitchenModule({
+    type,
+    name: `${preset.title} ${index + 1}`,
+    width,
+    height: Number(preset.height),
+    depth: Number(preset.depth),
+    x: index * width,
+    y: defaultKitchenModuleY(type, Number(preset.height)),
+    zone: preset.zone,
+    frontColor: form.furniture?.color || DEFAULT_COLOR,
+    interiorColor: form.furniture?.interior || DEFAULT_COLOR,
+    exteriorColor: form.furniture?.color || DEFAULT_COLOR
+  }, index, form);
+  return module;
+}
+
+function defaultKitchenModuleY(type, height = null, roomHeight = KITCHEN_ROOM_HEIGHT) {
+  const preset = KITCHEN_MODULE_PRESETS[type] || KITCHEN_MODULE_PRESETS.bajoMesada;
+  const moduleHeight = Number(height || preset.height || 720);
+  const wallHeight = Math.max(moduleHeight, Number(roomHeight || KITCHEN_ROOM_HEIGHT));
+  if (preset.zone === "upper") return Math.max(0, wallHeight - KITCHEN_UPPER_BOTTOM_MIN - moduleHeight);
+  return Math.max(0, wallHeight - moduleHeight);
+}
+
+function defaultKitchenContentMode(module = {}) {
+  if (Number(module.drawerSmall || 0) || Number(module.drawerLarge || 0)) return "drawers";
+  if (Number(module.doorCount || 0)) return "doors";
+  return "open";
+}
+
+function defaultDoorCountForModule(type, width) {
+  if (type === "despensero" || type === "escobero") return Number(width || 0) >= 800 ? 2 : 1;
+  return Number(width || 0) >= 700 ? 2 : 1;
+}
+
+function kitchenModulesFromForm(form) {
+  const layout = normalizeKitchenLayout(form.kitchenLayout, form);
+  if (layout.modules.length) return layout.modules;
+  if (form.selectedFurnitureType === "cocina") return [];
+  if (!COMPOSITION_FURNITURE_TYPES.includes(form.selectedFurnitureType)) return [];
+  return [makeKitchenModule(form.selectedFurnitureType, 0, form)];
+}
+
+function kitchenCanvasBounds(modules = [], layout = {}) {
+  const wall = getKitchenWallSpec(layout, layout.wallView || "principal");
+  return {
+    width: Math.max(800, Number(wall.width || 3000)),
+    height: Math.max(900, Number(wall.height || KITCHEN_ROOM_HEIGHT))
+  };
+}
+
+function getKitchenWallSpec(layout = {}, wallId = "principal") {
+  if (wallId === "lateral") {
+    return {
+      id: "lateral",
+      label: `Pared lateral ${layout.sideWallPosition === "izquierda" ? "izquierda" : "derecha"}`,
+      width: Math.max(1, Number(layout.plannerSideWidth || layout.plannerWidth || 2400)),
+      height: Math.max(1, Number(layout.plannerSideHeight || layout.plannerHeight || KITCHEN_ROOM_HEIGHT))
+    };
+  }
+  if (wallId === "island") {
+    return {
+      id: "island",
+      label: "Isla",
+      width: Math.max(1, Number(layout.islandWidth || 1200)),
+      height: Math.max(1, Number(layout.islandHeight || 900)),
+      depth: Math.max(1, Number(layout.islandDepth || 560))
+    };
+  }
+  return {
+    id: "principal",
+    label: "Pared principal",
+    width: Math.max(1, Number(layout.plannerWidth || 3000)),
+    height: Math.max(1, Number(layout.plannerHeight || KITCHEN_ROOM_HEIGHT))
+  };
+}
+
+function kitchenWallDimensionKeys(wallId = "principal") {
+  if (wallId === "lateral") return { width: "plannerSideWidth", height: "plannerSideHeight" };
+  if (wallId === "island") return { width: "islandWidth", height: "islandHeight", depth: "islandDepth" };
+  return { width: "plannerWidth", height: "plannerHeight" };
+}
+
+function availableKitchenWallTabs(layout = {}) {
+  const tabs = [{ id: "principal", label: "Pared principal" }];
+  if (layout.mode === "l" || layout.mode === "paredes") tabs.push({ id: "lateral", label: "Pared lateral" });
+  if (layout.includeIsland) tabs.push({ id: "island", label: "Isla" });
+  return tabs;
+}
+
+function clampKitchenModuleToWall(module, wall = {}) {
+  const wallWidth = Math.max(1, Number(wall.width || 3000));
+  const wallHeight = Math.max(1, Number(wall.height || KITCHEN_ROOM_HEIGHT));
+  const width = Math.min(Math.max(1, Number(module.width || 1)), wallWidth);
+  const height = Math.min(Math.max(1, Number(module.height || 1)), wallHeight);
+  return {
+    ...module,
+    width,
+    height,
+    x: Math.min(Math.max(0, Number(module.x || 0)), Math.max(0, wallWidth - width)),
+    y: Math.min(Math.max(0, Number(module.y || 0)), Math.max(0, wallHeight - height))
+  };
+}
+
+function snapKitchenModulePosition(position, module, siblings = [], wall = {}) {
+  const snapDistance = 24;
+  const wallWidth = Math.max(1, Number(wall.width || 3000));
+  const wallHeight = Math.max(1, Number(wall.height || KITCHEN_ROOM_HEIGHT));
+  const width = Number(module.width || 0);
+  const height = Number(module.height || 0);
+  const xTargets = [0, Math.max(0, wallWidth - width)];
+  const yTargets = [0, Math.max(0, wallHeight - height)];
+
+  siblings.forEach(sibling => {
+    const sx = Number(sibling.x || 0);
+    const sy = Number(sibling.y || 0);
+    const sw = Number(sibling.width || 0);
+    const sh = Number(sibling.height || 0);
+    xTargets.push(sx, sx + sw, sx - width);
+    yTargets.push(sy, sy + sh, sy - height);
+  });
+
+  const snapAxis = (value, targets) => {
+    const near = targets
+      .map(target => ({ target, distance: Math.abs(target - value) }))
+      .filter(item => item.distance <= snapDistance)
+      .sort((a, b) => a.distance - b.distance)[0];
+    return near ? near.target : value;
+  };
+
+  return {
+    x: Math.min(Math.max(0, snapAxis(position.x, xTargets)), Math.max(0, wallWidth - width)),
+    y: Math.min(Math.max(0, snapAxis(position.y, yTargets)), Math.max(0, wallHeight - height))
+  };
+}
+
+function findKitchenModulePlacement(modules = [], module = {}, wall = {}) {
+  const wallWidth = Math.max(1, Number(wall.width || 3000));
+  const wallHeight = Math.max(1, Number(wall.height || KITCHEN_ROOM_HEIGHT));
+  const zone = kitchenModuleZone(module);
+  const width = Math.min(Number(module.width || 0), wallWidth);
+  const height = Math.min(Number(module.height || 0), wallHeight);
+  const blockers = modules
+    .filter(item => {
+      const itemZone = kitchenModuleZone(item);
+      if (zone === "island") return itemZone === "island";
+      if (zone === "tall") return itemZone !== "island";
+      return itemZone === zone || itemZone === "tall";
+    })
+    .sort((a, b) => Number(a.x || 0) - Number(b.x || 0));
+  let cursor = 0;
+
+  for (const blocker of blockers) {
+    const blockerX = Math.max(0, Number(blocker.x || 0));
+    if (blockerX - cursor >= width) {
+      return { x: cursor, y: defaultKitchenModuleY(module.type, height, wallHeight), width, height };
+    }
+    cursor = Math.max(cursor, blockerX + Number(blocker.width || 0));
+  }
+
+  if (wallWidth - cursor >= width) {
+    return { x: cursor, y: defaultKitchenModuleY(module.type, height, wallHeight), width, height };
+  }
+
+  return null;
+}
+
+function kitchenEmptySpacesForWall(modules = [], wall = {}) {
+  const wallWidth = Math.max(1, Number(wall.width || 3000));
+  const wallHeight = Math.max(1, Number(wall.height || KITCHEN_ROOM_HEIGHT));
+  const zones = [
+    { id: "base", label: "Espacio bajos", y: Math.max(0, wallHeight - 900), height: Math.min(900, wallHeight) },
+    { id: "upper", label: "Espacio alacenas", y: Math.max(0, wallHeight - 2100), height: Math.min(700, wallHeight) },
+    { id: "tall", label: "Espacio columnas", y: 0, height: wallHeight }
+  ];
+
+  return zones.flatMap(zone => {
+    const sameZone = modules
+      .filter(module => kitchenModuleZone(module) === zone.id)
+      .sort((a, b) => Number(a.x || 0) - Number(b.x || 0));
+    const gaps = [];
+    let cursor = 0;
+    sameZone.forEach(module => {
+      const x = Math.max(0, Number(module.x || 0));
+      if (x - cursor >= 60) gaps.push({ ...zone, x: cursor, width: x - cursor });
+      cursor = Math.max(cursor, x + Number(module.width || 0));
+    });
+    if (wallWidth - cursor >= 60) gaps.push({ ...zone, x: cursor, width: wallWidth - cursor });
+    return gaps;
+  });
+}
+
+function recommendStandardWidths(totalWidth) {
+  const total = Math.max(0, Math.round(Number(totalWidth || 0)));
+  if (!total) return [];
+  if (total <= 1200) {
+    return [{ width: total, special: !KITCHEN_STANDARD_WIDTHS.includes(total) }];
+  }
+  const count = Math.max(1, Math.ceil(total / 1000));
+  let remaining = total;
+  const widths = [];
+  for (let slots = count; slots > 0; slots -= 1) {
+    if (slots === 1) {
+      widths.push({ width: remaining, special: !KITCHEN_STANDARD_WIDTHS.includes(remaining) });
+      break;
+    }
+    const minRest = (slots - 1) * 200;
+    const maxRest = (slots - 1) * 1200;
+    const target = remaining / slots;
+    const options = KITCHEN_STANDARD_WIDTHS
+      .filter(width => width <= remaining - minRest && width >= remaining - maxRest)
+      .sort((a, b) => Math.abs(a - target) - Math.abs(b - target));
+    const next = options[0] || Math.max(200, Math.min(1200, Math.round(target / 50) * 50));
+    widths.push({ width: next, special: !KITCHEN_STANDARD_WIDTHS.includes(next) });
+    remaining -= next;
+  }
+  return widths;
+}
+
+function recommendKitchenWidthsByCount(totalWidth, count) {
+  const total = Math.max(0, Math.round(Number(totalWidth || 0)));
+  const slotsCount = Math.max(0, Number(count || 0));
+  if (!total || !slotsCount) return recommendStandardWidths(total);
+  let remaining = total;
+  const widths = [];
+  for (let slots = slotsCount; slots > 0; slots -= 1) {
+    if (slots === 1) {
+      widths.push({ width: remaining, special: !KITCHEN_STANDARD_WIDTHS.includes(remaining) });
+      break;
+    }
+    const minRest = (slots - 1) * 200;
+    const maxRest = (slots - 1) * 1200;
+    const target = remaining / slots;
+    const options = KITCHEN_STANDARD_WIDTHS
+      .filter(width => width <= remaining - minRest && width >= remaining - maxRest)
+      .sort((a, b) => Math.abs(a - target) - Math.abs(b - target));
+    const next = options[0] || Math.max(200, Math.min(1200, Math.round(target / 50) * 50));
+    widths.push({ width: next, special: !KITCHEN_STANDARD_WIDTHS.includes(next) });
+    remaining -= next;
+  }
+  return widths;
+}
+
+function makeRecommendedKitchenModules(layout, form, wallId = layout.wallView || "principal") {
+  const wall = getKitchenWallSpec(layout, wallId);
+  const totalWidth = Math.max(200, Number(wall.width || form.furniture?.width || 3000));
+  const roomHeight = Math.max(900, Number(wall.height || form.furniture?.height || KITCHEN_ROOM_HEIGHT));
+  if (wallId === "island") {
+    return makeRecommendedRun("bajoMesada", totalWidth, 0, form, 0, layout.plannerBaseCount, roomHeight, wallId)
+      .map(module => ({
+        ...module,
+        name: module.name.replace("Bajo mesada", "Modulo isla"),
+        zone: "island",
+        depth: Number(wall.depth || module.depth || 800),
+        visibleLeft: module.x === 0,
+        visibleRight: Number(module.x || 0) + Number(module.width || 0) >= totalWidth
+      }));
+  }
+  const modules = [];
+  let occupiedTallWidth = 0;
+  let cornerReserve = 0;
+  if ((layout.mode === "l" || layout.mode === "paredes") && layout.plannerCorner && wallId === "principal") {
+    const corner = makeKitchenModule("esquinero", modules.length, form);
+    const cornerWidth = Math.min(Number(corner.width || 900), totalWidth);
+    const x = layout.sideWallPosition === "izquierda" ? 0 : Math.max(0, totalWidth - cornerWidth);
+    cornerReserve = cornerWidth;
+    modules.push({
+      ...corner,
+      name: "Mueble esquinero",
+      wallId,
+      width: cornerWidth,
+      x,
+      y: defaultKitchenModuleY("esquinero", corner.height, roomHeight),
+      visibleLeft: layout.sideWallPosition !== "izquierda",
+      visibleRight: layout.sideWallPosition !== "derecha",
+      notes: "Modulo de union entre paredes."
+    });
+    if (layout.sideWallPosition === "izquierda") occupiedTallWidth = cornerWidth;
+  }
+  const rightReserved = layout.sideWallPosition === "derecha" ? cornerReserve : 0;
+  const tallPlan = [
+    ["despensero", Number(layout.plannerPantryCount || 0) || (layout.plannerPantry ? 1 : 0)],
+    ["escobero", Number(layout.plannerEscoberoCount || 0) || (layout.plannerEscobero ? 1 : 0)],
+    ["armario", Number(layout.plannerArmarioCount || 0)],
+    ["portaHorno", Number(layout.plannerOvenCount || 0)]
+  ];
+
+  tallPlan.forEach(([type, count]) => {
+    for (let index = 0; index < count; index += 1) {
+      const module = makeKitchenModule(type, modules.length, form);
+      const availableWidth = Math.max(200, totalWidth - occupiedTallWidth - rightReserved);
+      const width = Math.min(Number(module.width || 600), availableWidth);
+      modules.push({
+        ...module,
+        name: `${KITCHEN_MODULE_PRESETS[type].title} ${index + 1}`,
+        wallId,
+        width,
+        x: occupiedTallWidth,
+        y: defaultKitchenModuleY(type, module.height, roomHeight),
+        visibleLeft: occupiedTallWidth === 0,
+        visibleRight: false
+      });
+      occupiedTallWidth += width;
+    }
+  });
+
+  const runStart = occupiedTallWidth;
+  const runWidth = Math.max(0, totalWidth - occupiedTallWidth - rightReserved);
+  if (layout.plannerBase && runWidth) {
+    modules.push(...makeRecommendedRun("bajoMesada", runWidth, runStart, form, modules.length, layout.plannerBaseCount, roomHeight, wallId));
+  }
+  if (layout.plannerUpper && runWidth) {
+    modules.push(...makeRecommendedRun("alacena", runWidth, runStart, form, modules.length, layout.plannerUpperCount, roomHeight, wallId));
+  }
+
+  const microwaveCount = Number(layout.plannerMicrowaveCount || 0);
+  if (microwaveCount) {
+    let cursor = occupiedTallWidth;
+    for (let index = 0; index < microwaveCount; index += 1) {
+      const module = makeKitchenModule("portaMicroondas", modules.length, form);
+      modules.push({
+        ...module,
+        name: `Porta microondas ${index + 1}`,
+        wallId,
+        x: Math.min(cursor, Math.max(0, totalWidth - module.width)),
+        y: defaultKitchenModuleY("portaMicroondas", module.height, roomHeight)
+      });
+      cursor += module.width;
+    }
+  }
+
+  if (modules.length) {
+    const lastByZone = {};
+    modules.forEach(module => {
+      lastByZone[module.zone || KITCHEN_MODULE_PRESETS[module.type]?.zone || "base"] = module.id;
+    });
+    return modules.map(module => ({
+      ...module,
+      visibleLeft: module.x === 0 || Boolean(module.visibleLeft),
+      visibleRight: lastByZone[module.zone || KITCHEN_MODULE_PRESETS[module.type]?.zone || "base"] === module.id || Boolean(module.visibleRight)
+    }));
+  }
+  return modules;
+}
+
+function makeRecommendedRun(type, totalWidth, startX, form, startIndex = 0, count = 0, roomHeight = KITCHEN_ROOM_HEIGHT, wallId = "principal") {
+  let cursor = startX;
+  return recommendKitchenWidthsByCount(totalWidth, count).map((item, index) => {
+    const module = makeKitchenModule(type, startIndex + index, form);
+    const preset = KITCHEN_MODULE_PRESETS[type];
+    const next = {
+      ...module,
+      name: `${preset.title} ${index + 1}${item.special ? " especial" : ""}`,
+      wallId,
+      width: item.width,
+      x: cursor,
+      y: defaultKitchenModuleY(type, module.height, roomHeight),
+      notes: item.special ? "Medida especial para cerrar el ancho total." : module.notes
+    };
+    cursor += item.width;
+    return next;
+  });
+}
+
+function kitchenModuleZone(module) {
+  return module.zone || KITCHEN_MODULE_PRESETS[module.type]?.zone || "base";
+}
+
+function kitchenZoneStartX(modules) {
+  return modules
+    .filter(module => kitchenModuleZone(module) === "tall")
+    .reduce((sum, module) => sum + Number(module.width || 0), 0);
+}
+
+function sortKitchenModulesForView(modules) {
+  const zoneOrder = { tall: 0, base: 1, upper: 2, island: 3 };
+  return [...modules].sort((a, b) => {
+    const zoneDiff = (zoneOrder[kitchenModuleZone(a)] ?? 9) - (zoneOrder[kitchenModuleZone(b)] ?? 9);
+    if (zoneDiff) return zoneDiff;
+    return Number(a.x || 0) - Number(b.x || 0);
+  });
+}
+
+function resequenceKitchenZone(modules, zone, startX = 0, roomHeight = KITCHEN_ROOM_HEIGHT) {
+  let cursor = startX;
+  return modules.map(module => {
+    if (kitchenModuleZone(module) !== zone || zone === "island") return module;
+    const next = { ...module, x: cursor, y: defaultKitchenModuleY(module.type, module.height, roomHeight) };
+    cursor += Number(module.width || 0);
+    return next;
+  });
+}
+
+function rebuildRecommendedZone(type, totalWidth, startX, form, previousModules = [], roomHeight = KITCHEN_ROOM_HEIGHT) {
+  const preset = KITCHEN_MODULE_PRESETS[type];
+  const previous = [...previousModules];
+  return makeRecommendedRun(type, totalWidth, startX, form, 0, 0, roomHeight).map((module, index) => ({
+    ...module,
+    ...(previous[index] || {}),
+    id: previous[index]?.id || module.id,
+    type,
+    zone: preset.zone,
+    name: previous[index]?.name || module.name,
+    width: module.width,
+    x: module.x,
+    y: defaultKitchenModuleY(type, previous[index]?.height || module.height, roomHeight),
+    height: previous[index]?.height || module.height,
+    depth: previous[index]?.depth || module.depth,
+    notes: module.notes || previous[index]?.notes || ""
+  }));
+}
+
+function rebalanceKitchenModulesAfterWidthChange(modules, selectedId, width, planner, form) {
+  const updated = modules.map(module => module.id === selectedId ? { ...module, width } : module);
+  const selected = updated.find(module => module.id === selectedId);
+  if (!selected) return updated;
+
+  const selectedZone = kitchenModuleZone(selected);
+  if (selectedZone === "tall") {
+    const tall = updated.filter(module => kitchenModuleZone(module) === "tall").sort((a, b) => Number(a.x || 0) - Number(b.x || 0));
+    let cursor = 0;
+    const nextTall = tall.map(module => {
+      const next = { ...module, x: cursor, y: defaultKitchenModuleY(module.type, module.height, planner.plannerHeight) };
+      cursor += Number(module.width || 0);
+      return next;
+    });
+    const runWidth = Math.max(0, Number(planner.plannerWidth || 0) - cursor);
+    const basePrevious = updated.filter(module => kitchenModuleZone(module) === "base");
+    const upperPrevious = updated.filter(module => kitchenModuleZone(module) === "upper");
+    const island = updated.filter(module => kitchenModuleZone(module) === "island");
+    const next = [...nextTall];
+    if (basePrevious.length) next.push(...rebuildRecommendedZone("bajoMesada", runWidth, cursor, form, basePrevious, planner.plannerHeight));
+    if (upperPrevious.length) next.push(...rebuildRecommendedZone("alacena", runWidth, cursor, form, upperPrevious, planner.plannerHeight));
+    next.push(...island);
+    return next;
+  }
+
+  if (selectedZone === "base" || selectedZone === "upper") {
+    const tallWidth = kitchenZoneStartX(updated);
+    const zoneModules = updated.filter(module => kitchenModuleZone(module) === selectedZone).sort((a, b) => Number(a.x || 0) - Number(b.x || 0));
+    const zoneTotal = Math.max(width, Number(planner.plannerWidth || 0) - tallWidth);
+    const remaining = Math.max(0, zoneTotal - width);
+    const otherWidths = recommendStandardWidths(remaining);
+    let otherIndex = 0;
+    let cursor = tallWidth;
+    const nextZone = zoneModules.map(module => {
+      const moduleWidth = module.id === selectedId ? width : (otherWidths[otherIndex++]?.width || module.width);
+      const next = {
+        ...module,
+        width: moduleWidth,
+        x: cursor,
+        y: defaultKitchenModuleY(module.type, module.height, planner.plannerHeight),
+        notes: module.id === selectedId ? module.notes : (otherWidths[otherIndex - 1]?.special ? "Medida especial para cerrar el ancho total." : module.notes)
+      };
+      cursor += Number(moduleWidth || 0);
+      return next;
+    });
+    return updated.map(module => kitchenModuleZone(module) === selectedZone ? nextZone.shift() : module);
+  }
+
+  return updated;
+}
+
+function ensureProjectIdentity(form) {
+  const next = normalizeImportedForm(form);
+  if (!next.projectNumber) next.projectNumber = nextProjectNumber();
+  if (!next.projectName) {
+    const client = [next.client?.firstName, next.client?.lastName].filter(Boolean).join(" ").trim();
+    const type = FURNITURE_TYPES.find(item => item.id === next.selectedFurnitureType)?.title || "Proyecto";
+    next.projectName = client ? `${type} - ${client}` : type;
+  }
+  next.updatedAt = new Date().toISOString();
+  return next;
+}
+
+function nextProjectNumber() {
+  const current = Number(localStorage.getItem(PROJECT_COUNTER_KEY) || 0) + 1;
+  localStorage.setItem(PROJECT_COUNTER_KEY, String(current));
+  return String(current).padStart(4, "0");
+}
+
+function loadLibraryProjects() {
+  return readJsonStorage(localStorage, LIBRARY_PROJECTS_KEY, []);
+}
+
+function saveLibraryProjects(projects) {
+  localStorage.setItem(LIBRARY_PROJECTS_KEY, JSON.stringify(projects || []));
+}
+
+function saveProjectToLibrary(form, summary = {}) {
+  const projects = loadLibraryProjects();
+  const record = {
+    id: form.projectNumber,
+    number: form.projectNumber,
+    name: form.projectName || `Proyecto ${form.projectNumber}`,
+    client: [form.client?.firstName, form.client?.lastName].filter(Boolean).join(" "),
+    furnitureType: form.selectedFurnitureType,
+    updatedAt: new Date().toISOString(),
+    pieces: summary.materials?.totals?.pieces || 0,
+    hardware: summary.materials?.totals?.hardware || 0,
+    budgetTotal: summary.budget?.finalPrice || 0,
+    form
+  };
+  const next = [record, ...projects.filter(project => project.number !== record.number)].slice(0, 100);
+  saveLibraryProjects(next);
+}
+
+function loadLibraryFurniture() {
+  return readJsonStorage(localStorage, LIBRARY_FURNITURE_KEY, []);
+}
+
+function wardrobeSnapshot(record) {
+  return {
+    name: record.name,
+    placard: normalizePlacard(record.form.placard, record.form.furniture),
+    furniture: record.form.furniture,
+    manualNotches: record.form.manualNotches || []
+  };
+}
+
+function hydrateWardrobePlacements(placements) {
+  if (!Array.isArray(placements)) return [];
+  const library = placements.some(item => item && !item.snapshot) ? loadLibraryFurniture() : [];
+  return placements.filter(item => item?.id).map(item => {
+    if (item.snapshot?.placard) return item;
+    const record = library.find(entry => entry.id === item.id && entry.form?.selectedFurnitureType === "placard");
+    return record ? { ...item, snapshot: wardrobeSnapshot(record) } : item;
+  });
+}
+
+function saveFurnitureToLibrary(form, summary = {}) {
+  if (!form.selectedFurnitureType) return;
+  const furniture = loadLibraryFurniture();
+  const record = {
+    id: `${form.projectNumber}-${form.selectedFurnitureType}`,
+    number: form.projectNumber,
+    name: `${FURNITURE_TYPES.find(type => type.id === form.selectedFurnitureType)?.title || "Mueble"} - ${form.projectName || form.projectNumber}`,
+    furnitureType: form.selectedFurnitureType,
+    updatedAt: new Date().toISOString(),
+    pieces: summary.materials?.totals?.pieces || 0,
+    form
+  };
+  const next = [record, ...furniture.filter(item => item.id !== record.id)].slice(0, 200);
+  localStorage.setItem(LIBRARY_FURNITURE_KEY, JSON.stringify(next));
+}
+
+function downloadTextFile(fileName, content, type = "text/plain") {
+  const blob = new Blob([content], { type });
+  downloadBlobFile(fileName, blob);
+}
+
+function downloadBlobFile(fileName, blob) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function loadSession() {
+  try {
+    const current = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+    if (current) return current;
+    return migrateLegacySession();
+  } catch {
+    return null;
+  }
+}
+
+function saveSession(user) {
+  const session = {
+    email: user.email,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    phone: user.phone || ""
+  };
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  return session;
+}
+
+function loadUsers() {
+  try {
+    const current = JSON.parse(localStorage.getItem(USERS_KEY) || "[]");
+    if (current.length) return current;
+    return migrateLegacyUsers();
+  } catch {
+    return [];
+  }
+}
+
+function saveUsers(users) {
+  localStorage.setItem(USERS_KEY, JSON.stringify(users || []));
+}
+
+function migrateLegacyUsers() {
+  const legacy = readJsonStorage(localStorage, LEGACY_USERS_KEY, []);
+  const users = legacy.map(user => ({
+    email: String(user.email || "").trim().toLowerCase(),
+    password: user.password || "",
+    firstName: user.firstName || user.nombre || "",
+    lastName: user.lastName || user.apellido || "",
+    phone: user.phone || user.telefono || "",
+    role: user.role || user.rol || "Usuario",
+    createdAt: user.createdAt || user.fecha || new Date().toISOString(),
+    migratedFrom: "imperio-v1"
+  })).filter(user => user.email);
+
+  if (users.length) saveUsers(users);
+  return users;
+}
+
+function migrateLegacySession() {
+  const users = loadUsers();
+  const legacySession = readJsonStorage(localStorage, LEGACY_SESSION_KEY, null)
+    || readJsonStorage(sessionStorage, LEGACY_SESSION_KEY, null)
+    || readSupabaseStoredSession();
+
+  if (!legacySession?.email) return null;
+  const email = String(legacySession.email).trim().toLowerCase();
+  const user = users.find(item => item.email === email) || {
+    email,
+    firstName: legacySession.firstName || legacySession.nombre || "",
+    lastName: legacySession.lastName || legacySession.apellido || "",
+    phone: legacySession.phone || legacySession.telefono || ""
+  };
+  return saveSession(user);
+}
+
+function readSupabaseStoredSession() {
+  try {
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (!key || !key.startsWith("sb-") || !key.endsWith("-auth-token")) continue;
+      const value = JSON.parse(localStorage.getItem(key) || "null");
+      const user = value?.user || value?.currentSession?.user;
+      const meta = user?.user_metadata || {};
+      if (user?.email) {
+        return {
+          email: user.email,
+          firstName: meta.nombre || meta.firstName || "",
+          lastName: meta.apellido || meta.lastName || "",
+          phone: meta.telefono || meta.phone || ""
+        };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function readJsonStorage(storage, key, fallback) {
+  try {
+    return JSON.parse(storage.getItem(key) || "null") ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function logout(setSession) {
+  if (cloud) return cloud.auth.signOut();
+  localStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem(LEGACY_SESSION_KEY);
+  sessionStorage.removeItem(LEGACY_SESSION_KEY);
+  setSession(DEV_AUTH_BYPASS ? DEV_SESSION : null);
+}
+
+function AuthView({ onLogin }) {
+  const [mode, setMode] = useState("login");
+  const [form, setForm] = useState({ email: "", password: "", firstName: "", lastName: "", phone: "" });
+  const [message, setMessage] = useState("");
+
+  function update(key, value) {
+    setForm(current => ({ ...current, [key]: value }));
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    setMessage("");
+    const email = form.email.trim().toLowerCase();
+
+    if (!email || !form.password) {
+      setMessage("Completá email y contraseña.");
+      return;
+    }
+
+    if (cloud) {
+      if (mode === "register" && (!form.firstName.trim() || !form.lastName.trim())) {
+        setMessage("Completá nombre y apellido.");
+        return;
+      }
+      try {
+        const { data, error } = mode === "register"
+          ? await cloud.auth.signUp({
+            email, password: form.password,
+            options: { data: { firstName: form.firstName.trim(), lastName: form.lastName.trim(), phone: form.phone.trim() } }
+          })
+          : await cloud.auth.signInWithPassword({ email, password: form.password });
+        if (error) throw error;
+        if (!data.session) setMessage("Revisá tu correo para confirmar la cuenta.");
+      } catch (error) {
+        setMessage(error.message || "No se pudo conectar con Supabase.");
+      }
+      return;
+    }
+
+    const users = loadUsers();
+    if (mode === "register") {
+      if (!form.firstName.trim() || !form.lastName.trim()) {
+        setMessage("Para registrarte completá nombre y apellido.");
+        return;
+      }
+      if (users.some(user => user.email === email)) {
+        setMessage("Ese email ya está registrado. Iniciá sesión.");
+        return;
+      }
+      const user = {
+        email,
+        password: form.password,
+        firstName: form.firstName.trim(),
+        lastName: form.lastName.trim(),
+        phone: form.phone.trim(),
+        createdAt: new Date().toISOString()
+      };
+      saveUsers([...users, user]);
+      onLogin(saveSession(user));
+      return;
+    }
+
+    const user = users.find(item => item.email === email && item.password === form.password);
+    if (!user) {
+      setMessage("Email o contraseña incorrectos.");
+      return;
+    }
+    onLogin(saveSession(user));
+  }
+
+  return (
+    <main className="auth-shell">
+      <section className="auth-card">
+        <img src="/assets/sin-fondo.png" alt="Imperio Muebles" />
+        <span className="kicker">Imperio Muebles System</span>
+        <h1>{mode === "login" ? "Iniciar sesion" : "Crear cuenta"}</h1>
+        <p>{mode === "login" ? "Ingresa con tu email y contraseña." : "Estos datos se cargan una sola vez para identificar usuarios y comunicaciones."}</p>
+        <form onSubmit={submit} className="auth-form">
+          {mode === "register" ? (
+            <>
+              <label>Nombre<input value={form.firstName} onChange={event => update("firstName", event.target.value)} /></label>
+              <label>Apellido<input value={form.lastName} onChange={event => update("lastName", event.target.value)} /></label>
+              <label>Telefono<input value={form.phone} onChange={event => update("phone", event.target.value)} /></label>
+            </>
+          ) : null}
+          <label>Email<input type="email" value={form.email} onChange={event => update("email", event.target.value)} /></label>
+          <label>Contraseña<input type="password" value={form.password} onChange={event => update("password", event.target.value)} /></label>
+          {message ? <div className="auth-message">{message}</div> : null}
+          <button type="submit">{mode === "login" ? "Ingresar" : "Crear cuenta"}</button>
+        </form>
+        <button type="button" className="link-button" onClick={() => { setMode(mode === "login" ? "register" : "login"); setMessage(""); }}>
+          {mode === "login" ? "Crear cuenta nueva" : "Ya tengo cuenta"}
+        </button>
+        {!cloud && <small>Modo local de prueba.</small>}
+      </section>
+    </main>
+  );
+}
+
+function NavMenu({ id, title, active = false, openMenu, setOpenMenu, children }) {
+  const isOpen = openMenu === id;
+
+  return (
+    <div className={`${active ? "program-menu active" : "program-menu"} ${isOpen ? "open" : ""}`} onClick={event => event.stopPropagation()}>
+      <button type="button" className="nav-button program-menu-button" onClick={() => setOpenMenu(isOpen ? null : id)} aria-expanded={isOpen}>
+        {title}
+      </button>
+      <div className="program-menu-panel" onClick={event => {
+        if (event.target.closest("button")) {
+          setTimeout(() => setOpenMenu(null), 0);
+        }
+      }}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function CommandToolbar({
+  view,
+  currentViewLabel,
+  form,
+  selectedFurnitureTitle,
+  canUndo,
+  onUndo,
+  onSave,
+  onSaveAs,
+  onDownload,
+  onSaveDownload,
+  onOpenEditor,
+  onGoProduction,
+  onGoPlans,
+  onThemeToggle,
+  onHelp,
+  darkTheme
+}) {
+  const projectNumber = form.projectNumber ? formatProjectNumber(form.projectNumber) : "sin guardar";
+  const furnitureSize = [form.furniture?.width, form.furniture?.height, form.furniture?.depth].filter(Boolean).join(" x ");
+
+  return (
+    <section className="command-toolbar" aria-label="Barra de comandos">
+      <div className="command-toolbar-main">
+        <div className="command-context">
+          <span className="command-context-label">{currentViewLabel}</span>
+          <strong>Proyecto {projectNumber}</strong>
+          <small>{selectedFurnitureTitle}{furnitureSize ? ` · ${furnitureSize} mm` : ""}</small>
+        </div>
+        <div className="command-group">
+          <button type="button" onClick={onSave} title="Guardar proyecto">Guardar</button>
+          <button type="button" className="secondary" onClick={onSaveAs} title="Guardar una copia">Guardar como</button>
+          <button type="button" className="secondary" onClick={onUndo} disabled={!canUndo} title="Deshacer ultimo cambio">↶</button>
+        </div>
+        <div className="command-group">
+          <button type="button" className={["placardEditor", "genericEditor"].includes(view) ? "active-command" : "ghost"} onClick={onOpenEditor}>Editor</button>
+          <button type="button" className={view === "production" ? "active-command" : "ghost"} onClick={onGoProduction}>Produccion</button>
+          <button type="button" className={view === "plans" ? "active-command" : "ghost"} onClick={onGoPlans}>Planos</button>
+        </div>
+        <div className="command-group">
+          <button type="button" className="ghost" onClick={onDownload}>Descargar</button>
+          <button type="button" onClick={onSaveDownload}>Guardar y descargar</button>
+          {onHelp ? <button type="button" className="toolbar-icon-button" onClick={onHelp} aria-label="Ayuda de esta sección" title="Ayuda de esta sección">?</button> : null}
+          <button type="button" className="toolbar-icon-button" onClick={onThemeToggle} aria-label="Cambiar tema" title={darkTheme ? "Tema oscuro" : "Tema claro"}>
+            {darkTheme ? "☾" : "☼"}
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function StatusBar({ form, currentViewLabel, selectedFurnitureTitle }) {
+  const projectNumber = form.projectNumber ? formatProjectNumber(form.projectNumber) : "sin guardar";
+  const clientName = [form.client?.firstName, form.client?.lastName].filter(Boolean).join(" ") || "Sin cliente";
+  const measures = [form.furniture?.width, form.furniture?.height, form.furniture?.depth].filter(Boolean).join(" x ");
+
+  return (
+    <footer className="status-bar" aria-label="Estado">
+      <span>{currentViewLabel}</span>
+      <span>Proyecto {projectNumber}</span>
+      <span>{clientName}</span>
+      <span>{selectedFurnitureTitle}</span>
+      {measures ? <span>{measures} mm</span> : null}
+    </footer>
+  );
+}
+
+function Home({ onStart, onProjects, onTutorial }) {
   return (
     <>
       <section className="home-hero">
@@ -287,7 +2076,7 @@ function Home({ onStart, onTutorial }) {
           <p>Organiza proyectos, crea muebles a medida, revisa planos y prepara materiales con un flujo claro para todo el equipo.</p>
           <div className="hero-actions">
             <button type="button" onClick={onStart}>Comenzar ficha</button>
-            <button type="button" className="secondary">Ver proyectos</button>
+            <button type="button" className="secondary" onClick={onProjects}>Ver proyectos</button>
             <button type="button" className="secondary" onClick={onTutorial}>Ver tutorial</button>
           </div>
         </div>
@@ -307,7 +2096,11 @@ function Home({ onStart, onTutorial }) {
   );
 }
 
-function WorkBrief({ form, save, onNext }) {
+function WorkBrief({ form, save, onNext, onPhotoDesign }) {
+  const [photoError, setPhotoError] = useState("");
+  const [savingPhotos, setSavingPhotos] = useState(false);
+  const latestForm = React.useRef(form);
+  latestForm.current = form;
   function update(section, key, value) {
     save({ ...form, [section]: { ...form[section], [key]: value } });
   }
@@ -382,9 +2175,44 @@ function WorkBrief({ form, save, onNext }) {
                 <label>Profundidad disponible<input type="number" value={environment.availableDepth} onChange={event => updateEnvironment(environment.id, "availableDepth", event.target.value)} /></label>
                 <label>Nivel de piso<input value={environment.floorLevel} onChange={event => updateEnvironment(environment.id, "floorLevel", event.target.value)} /></label>
                 <label className="form-wide">Fotos del lugar
-                  <input type="file" multiple accept="image/*" onChange={event => updateEnvironment(environment.id, "photos", [...event.target.files].slice(0, 4).map(file => file.name))} />
+                  <input type="file" multiple accept="image/*" disabled={savingPhotos} onChange={async event => {
+                    const files = [...event.target.files].slice(0, 4);
+                    event.target.value = "";
+                    if (!files.length) return;
+                    setPhotoError("");
+                    setSavingPhotos(true);
+                    try {
+                      const photos = await saveSurveyPhotos(files);
+                      const current = latestForm.current;
+                      save({ ...current, environments: current.environments.map(item =>
+                        item.id === environment.id ? { ...item, photos } : item
+                      ) });
+                    } catch {
+                      setPhotoError("No se pudieron guardar las fotos en este navegador.");
+                    } finally {
+                      setSavingPhotos(false);
+                    }
+                  }} />
                   <span className="helper">{environment.photos?.length ? `${environment.photos.length} foto(s) seleccionada(s)` : "Podes adjuntar fotos como referencia del lugar."}</span>
+                  {photoError ? <span role="alert">{photoError}</span> : null}
                 </label>
+                {(environment.photos || []).length ? <details>
+                  <summary>Asociar fotos a paredes</summary>
+                  {(environment.photos || []).map((photo, index) => (
+                    <div key={photo.id || index}>
+                      <SurveyPhotoThumbnail photo={photo} />
+                      {photo.id ? <label>Pared de {photo.name}
+                        <select value={photo.wallId || ""} onChange={event => updateEnvironment(environment.id, "photos",
+                          environment.photos.map(item => item.id === photo.id ? { ...item, wallId: event.target.value } : item)
+                        )}>
+                          <option value="">Sin asociar</option>
+                          <option value="principal">Principal</option>
+                          <option value="lateral">Lateral</option>
+                        </select>
+                      </label> : null}
+                    </div>
+                  ))}
+                </details> : null}
               </div>
             </article>
           ))}
@@ -398,6 +2226,7 @@ function WorkBrief({ form, save, onNext }) {
         text="Marca lo que exista en el lugar y anota medidas para que despues el plano y el mueble lo respeten."
         labels={INSTALLATION_LABELS}
         values={form.installations}
+        environments={form.environments}
         onChange={(key, patch) => updateMeasuredGroup("installations", key, patch)}
       />
 
@@ -407,6 +2236,7 @@ function WorkBrief({ form, save, onNext }) {
         text="Columnas, vigas, caños, molduras o zocalos pueden cambiar medidas, cortes o ubicacion de piezas."
         labels={OBSTACLE_LABELS}
         values={form.obstacles}
+        environments={form.environments}
         onChange={(key, patch) => updateMeasuredGroup("obstacles", key, patch)}
       />
 
@@ -430,11 +2260,71 @@ function WorkBrief({ form, save, onNext }) {
         <textarea value={form.observations} onChange={event => save({ ...form, observations: event.target.value })} placeholder="Ejemplo: pared fuera de escuadra, cliente quiere puertas color roble, revisar toma corriente al fondo, confirmar tiradores." />
       </section>
 
+      <PhotoDesign form={form} onApply={onPhotoDesign} />
       <div className="bottom-actions">
         <button type="button" onClick={onNext}>Continuar a nuevo mueble</button>
       </div>
     </>
   );
+}
+
+function PhotoDesign({ form, onApply }) {
+  const [photoId, setPhotoId] = useState("");
+  const [proposals, setProposals] = useState(null);
+  const [finish, setFinish] = useState(null);
+  const options = (form.environments || []).flatMap(environment =>
+    (environment.photos || []).filter(photo => photo.id && (!photo.wallId || photo.wallId === "principal"))
+      .map(photo => ({ photo, environment })));
+  const selected = options.find(option => option.photo.id === photoId);
+  useEffect(() => {
+    let active = true;
+    setFinish(null);
+    if (photoId) loadSurveyPhoto(photoId).then(suggestPhotoFinish).then(name => {
+      if (active && name) setFinish({ photoId, name });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [photoId]);
+  const recommended = finish?.photoId === photoId ? finish?.name : null;
+  function generate() {
+    const { environment } = selected;
+    const wall = { width: Number(environment.totalWidth), height: Number(environment.totalHeight) };
+    setProposals(proposeBaseCabinets(environment, getFurnitureSurveyZones(form, environment.id, "principal", wall).map(zone => zone.rect)));
+  }
+  function apply(proposal) {
+    const { environment } = selected;
+    const modules = proposal.modules.map((module, index) => ({
+      ...makeKitchenModule("bajoMesada", index, form), ...module, wallId: "principal"
+    }));
+    const next = {
+      ...form, selectedFurnitureType: "cocina",
+      furniture: { ...form.furniture, type: "Cocina completa", width: Number(environment.totalWidth), height: Number(environment.totalHeight), depth: modules[0].depth },
+      kitchenLayout: { ...DEFAULT_FORM.kitchenLayout, mode: "lineal", wallView: "principal",
+        plannerWidth: Number(environment.totalWidth), plannerHeight: Number(environment.totalHeight),
+        surveyEnvironmentId: environment.id, selectedModuleId: modules[0].id, modules }
+    };
+    onApply(next);
+  }
+  return <details className="card form-section-block" onToggle={event => { if (!event.currentTarget.open) setProposals(null); }}>
+    <summary>Diseñar desde una foto</summary>
+    <label>Foto del ambiente<select value={photoId} onChange={event => { setPhotoId(event.target.value); setProposals(null); }}>
+      <option value="">Seleccionar foto de la pared principal</option>
+      {options.map(({ photo, environment }) => <option key={photo.id} value={photo.id}>{environment.name} · {photo.name}</option>)}
+    </select></label>
+    {!options.length && <p>Agregá una foto de la pared principal en la ficha.</p>}
+    {selected && <>
+      <SurveyPhotoThumbnail photo={selected.photo} />
+      <button type="button" onClick={generate}>Proponer bajomesadas</button>
+    </>}
+    {proposals?.length === 0 && <p role="status">No se encontró una distribución. Revisá ancho, alto, profundidad disponible e instalaciones relevadas.</p>}
+    {selected && proposals && [...proposals].sort((a, b) =>
+      Number(b.name === recommended) - Number(a.name === recommended)).map(proposal => <article key={proposal.name}>
+      <h3><span aria-hidden="true" style={{ background: proposal.swatch, display: "inline-block", width: 16, height: 16 }} /> {proposal.name}</h3>
+      <p>{proposal.color} · Interior blanco · {proposal.modules.map(module => `${module.width} mm ${module.contentMode === "drawers" ? "con cajones" : "con puertas"}`).join(" + ")}</p>
+      {proposal.name === recommended && <p>Acabado sugerido por la luminosidad de la foto. El tono puede variar según la iluminación.</p>}
+      <p>Las placas se distribuyen según el relevamiento. Revisá los accesos del fondo antes de fabricar.</p>
+      <button type="button" onClick={() => apply(proposal)}>Abrir en el editor</button>
+    </article>)}
+  </details>;
 }
 
 function NewFurniture({ form, save, openEditor }) {
@@ -445,12 +2335,83 @@ function NewFurniture({ form, save, openEditor }) {
       selectedFurnitureType: typeId,
       furniture: {
         ...form.furniture,
-        type: selected?.title || form.furniture.type
+        type: selected?.title || form.furniture.type,
+        width: typeId === "cocina" ? (form.furniture.width || 3000) : form.furniture.width,
+        height: typeId === "cocina" ? (form.furniture.height || 2400) : form.furniture.height,
+        depth: typeId === "cocina" ? (form.furniture.depth || 600) : form.furniture.depth
+      },
+      kitchenLayout: typeId === "cocina"
+        ? {
+          ...normalizeKitchenLayout(form.kitchenLayout, form),
+          mode: form.kitchenLayout?.mode || "lineal",
+          plannerWidth: Number(form.furniture.width || 3000),
+          plannerHeight: Number(form.furniture.height || 2400),
+          selectedModuleId: "",
+          modules: []
+        }
+        : form.kitchenLayout
+    });
+  }
+
+  function updateInitialFurniture(key, value) {
+    const nextFurniture = { ...form.furniture, [key]: value };
+    const currentLayout = normalizeKitchenLayout(form.kitchenLayout, form);
+    save({
+      ...form,
+      furniture: nextFurniture,
+      kitchenLayout: form.selectedFurnitureType === "cocina" ? {
+        ...currentLayout,
+        plannerWidth: key === "width" ? Number(value || 3000) : currentLayout.plannerWidth,
+        plannerHeight: key === "height" ? Number(value || 2400) : currentLayout.plannerHeight
+      } : form.kitchenLayout
+    });
+  }
+
+  function updateKitchenPlanner(key, value) {
+    const currentLayout = normalizeKitchenLayout(form.kitchenLayout, form);
+    const nextMode = key === "mode" ? value : currentLayout.mode;
+    const nextWallView = (key === "mode" && value === "lineal") || (key === "includeIsland" && !value && currentLayout.wallView === "island")
+      ? "principal"
+      : currentLayout.wallView;
+    save({
+      ...form,
+      selectedFurnitureType: "cocina",
+      furniture: {
+        ...form.furniture,
+        width: key === "plannerWidth" ? value : form.furniture.width,
+        height: key === "plannerHeight" ? value : form.furniture.height
+      },
+      kitchenLayout: {
+        ...currentLayout,
+        mode: nextMode,
+        wallView: nextWallView,
+        [key]: value,
+        modules: []
       }
     });
   }
 
+  function openSelectedEditor() {
+    if (form.selectedFurnitureType !== "cocina") {
+      openEditor();
+      return;
+    }
+    const layout = normalizeKitchenLayout(form.kitchenLayout, form);
+    const modules = layout.modules.length ? layout.modules : makeRecommendedKitchenModules(layout, form);
+    save({
+      ...form,
+      selectedFurnitureType: "cocina",
+      kitchenLayout: {
+        ...layout,
+        selectedModuleId: modules[0]?.id || "",
+        modules
+      }
+    }, { record: false });
+    openEditor();
+  }
+
   const selectedType = FURNITURE_TYPES.find(type => type.id === form.selectedFurnitureType);
+  const kitchenPlanner = normalizeKitchenLayout(form.kitchenLayout, form);
 
   return (
     <>
@@ -487,16 +2448,69 @@ function NewFurniture({ form, save, openEditor }) {
           text="Estos datos son solo el punto de partida. En el editor se van a poder mover piezas, cambiar medidas y elegir colores por pieza."
         />
         <div className="form-grid">
-          <label>Alto<input type="number" value={form.furniture.height} onChange={event => save({ ...form, furniture: { ...form.furniture, height: event.target.value } })} /></label>
-          <label>Ancho<input type="number" value={form.furniture.width} onChange={event => save({ ...form, furniture: { ...form.furniture, width: event.target.value } })} /></label>
-          <label>Profundidad<input type="number" value={form.furniture.depth} onChange={event => save({ ...form, furniture: { ...form.furniture, depth: event.target.value } })} /></label>
-          <label>Color pedido<input value={form.furniture.color} onChange={event => save({ ...form, furniture: { ...form.furniture, color: event.target.value } })} /></label>
-          <label className="form-wide">Pedido del cliente<textarea value={form.furniture.details} onChange={event => save({ ...form, furniture: { ...form.furniture, details: event.target.value } })} placeholder="Ejemplo: un placard con tres celdas, puertas corredizas, cajones a la izquierda, perchero al centro y estantes a la derecha." /></label>
+          <label>Alto<input type="number" value={form.furniture.height} onChange={event => updateInitialFurniture("height", event.target.value)} /></label>
+          <label>Ancho<input type="number" value={form.furniture.width} onChange={event => updateInitialFurniture("width", event.target.value)} /></label>
+          <label>Profundidad<input type="number" value={form.furniture.depth} onChange={event => updateInitialFurniture("depth", event.target.value)} /></label>
+          <label>Color pedido<input value={form.furniture.color} onChange={event => updateInitialFurniture("color", event.target.value)} /></label>
+          <label className="form-wide">Pedido del cliente<textarea value={form.furniture.details} onChange={event => updateInitialFurniture("details", event.target.value)} placeholder="Ejemplo: un placard con tres celdas, puertas corredizas, cajones a la izquierda, perchero al centro y estantes a la derecha." /></label>
         </div>
       </section>
 
+      {form.selectedFurnitureType === "cocina" ? (
+        <section className="card form-section-block kitchen-setup-card">
+          <SectionHead
+            number="04"
+            title="Preparar cocina"
+            text="Defini el espacio de trabajo y cuantos modulos queres que aparezcan al abrir el editor. Despues los podes mover y corregir uno por uno."
+          />
+          <div className="layout-mode-grid">
+            <button type="button" className={kitchenPlanner.mode === "lineal" ? "selected" : "secondary"} onClick={() => updateKitchenPlanner("mode", "lineal")}>Lineal</button>
+            <button type="button" className={kitchenPlanner.mode === "l" ? "selected" : "secondary"} onClick={() => updateKitchenPlanner("mode", "l")}>En L</button>
+            <button type="button" className={kitchenPlanner.mode === "paredes" ? "selected" : "secondary"} onClick={() => updateKitchenPlanner("mode", "paredes")}>Varias paredes</button>
+          </div>
+          <div className="form-grid kitchen-planner-grid">
+            <label>Ancho pared principal<input type="number" value={kitchenPlanner.plannerWidth} onChange={event => updateKitchenPlanner("plannerWidth", Number(event.target.value) || 0)} /></label>
+            <label>Alto pared principal<input type="number" value={kitchenPlanner.plannerHeight} onChange={event => updateKitchenPlanner("plannerHeight", Number(event.target.value) || 0)} /></label>
+            {kitchenPlanner.mode === "l" || kitchenPlanner.mode === "paredes" ? (
+              <>
+                <label>Ancho pared lateral<input type="number" value={kitchenPlanner.plannerSideWidth} onChange={event => updateKitchenPlanner("plannerSideWidth", Number(event.target.value) || 0)} /></label>
+                <label>Alto pared lateral<input type="number" value={kitchenPlanner.plannerSideHeight} onChange={event => updateKitchenPlanner("plannerSideHeight", Number(event.target.value) || 0)} /></label>
+                <label>Pared lateral
+                  <select value={kitchenPlanner.sideWallPosition} onChange={event => updateKitchenPlanner("sideWallPosition", event.target.value)}>
+                    <option value="derecha">A la derecha de la principal</option>
+                    <option value="izquierda">A la izquierda de la principal</option>
+                  </select>
+                </label>
+              </>
+            ) : null}
+            <label>Bajo mesadas<input type="number" min="0" value={kitchenPlanner.plannerBaseCount} onChange={event => updateKitchenPlanner("plannerBaseCount", Number(event.target.value) || 0)} /><small>0 completa el ancho disponible.</small></label>
+            <label>Alacenas<input type="number" min="0" value={kitchenPlanner.plannerUpperCount} onChange={event => updateKitchenPlanner("plannerUpperCount", Number(event.target.value) || 0)} /><small>0 completa el ancho disponible.</small></label>
+            <label>Despenseros<input type="number" min="0" value={kitchenPlanner.plannerPantryCount} onChange={event => updateKitchenPlanner("plannerPantryCount", Number(event.target.value) || 0)} /></label>
+            <label>Escoberos<input type="number" min="0" value={kitchenPlanner.plannerEscoberoCount} onChange={event => updateKitchenPlanner("plannerEscoberoCount", Number(event.target.value) || 0)} /></label>
+            <label>Armarios<input type="number" min="0" value={kitchenPlanner.plannerArmarioCount} onChange={event => updateKitchenPlanner("plannerArmarioCount", Number(event.target.value) || 0)} /></label>
+            <label>Porta microondas<input type="number" min="0" value={kitchenPlanner.plannerMicrowaveCount} onChange={event => updateKitchenPlanner("plannerMicrowaveCount", Number(event.target.value) || 0)} /></label>
+            <label>Porta hornos<input type="number" min="0" value={kitchenPlanner.plannerOvenCount} onChange={event => updateKitchenPlanner("plannerOvenCount", Number(event.target.value) || 0)} /></label>
+          </div>
+          <div className="layout-mode-grid kitchen-planner-options">
+            <button type="button" aria-pressed={kitchenPlanner.plannerBase} className={kitchenPlanner.plannerBase ? "selected" : "secondary"} onClick={() => updateKitchenPlanner("plannerBase", !kitchenPlanner.plannerBase)}>Completar con bajos hasta 900 mm</button>
+            <button type="button" aria-pressed={kitchenPlanner.plannerUpper} className={kitchenPlanner.plannerUpper ? "selected" : "secondary"} onClick={() => updateKitchenPlanner("plannerUpper", !kitchenPlanner.plannerUpper)}>Completar con alacenas desde 1500 mm</button>
+            {(kitchenPlanner.mode === "l" || kitchenPlanner.mode === "paredes") ? (
+              <button type="button" aria-pressed={kitchenPlanner.plannerCorner} className={kitchenPlanner.plannerCorner ? "selected" : "secondary"} onClick={() => updateKitchenPlanner("plannerCorner", !kitchenPlanner.plannerCorner)}>Incluir mueble esquinero</button>
+            ) : null}
+            <button type="button" aria-pressed={kitchenPlanner.includeIsland} className={kitchenPlanner.includeIsland ? "selected" : "secondary"} onClick={() => updateKitchenPlanner("includeIsland", !kitchenPlanner.includeIsland)}>Incluir isla</button>
+          </div>
+          {kitchenPlanner.includeIsland ? (
+            <div className="form-grid kitchen-planner-grid">
+              <label>Ancho isla<input type="number" value={kitchenPlanner.islandWidth} onChange={event => updateKitchenPlanner("islandWidth", Number(event.target.value) || 0)} /></label>
+              <label>Alto isla<input type="number" value={kitchenPlanner.islandHeight} onChange={event => updateKitchenPlanner("islandHeight", Number(event.target.value) || 0)} /></label>
+              <label>Profundidad isla<input type="number" value={kitchenPlanner.islandDepth} onChange={event => updateKitchenPlanner("islandDepth", Number(event.target.value) || 0)} /></label>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
       <div className="bottom-actions">
-        <button type="button" disabled={!form.selectedFurnitureType} onClick={openEditor}>Abrir editor de {selectedType?.title || "mueble"}</button>
+        <button type="button" disabled={!form.selectedFurnitureType} onClick={openSelectedEditor}>Abrir editor de {selectedType?.title || "mueble"}</button>
       </div>
     </>
   );
@@ -513,19 +2527,1843 @@ function FurnitureSketch({ type }) {
   );
 }
 
-function Production({ form, onBack, onPlans }) {
+function GenericFurnitureEditor({ form, save, onBrief, onNext, onLibrary }) {
+  const selectedType = FURNITURE_TYPES.find(type => type.id === form.selectedFurnitureType);
+  const isCompositionType = COMPOSITION_FURNITURE_TYPES.includes(form.selectedFurnitureType);
+
+  function update(key, value) {
+    save({
+      ...form,
+      furniture: {
+        ...form.furniture,
+        [key]: value
+      }
+    });
+  }
+
+  if (isCompositionType) {
+    return <KitchenCompositionEditor form={form} save={save} onBrief={onBrief} onNext={onNext} onLibrary={onLibrary} selectedType={selectedType} />;
+  }
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <span className="kicker">Editor</span>
+          <h2>Editor {selectedType?.title || "mueble"}</h2>
+          <p>Base tecnica para muebles que todavia no tienen editor visual propio. Calcula piezas, fondos, herrajes y planos simples.</p>
+        </div>
+        <div className="page-head-actions">
+          <button type="button" className="secondary" onClick={onBrief}>Ficha de trabajo</button>
+          <button type="button" onClick={onNext}>Continuar a produccion</button>
+        </div>
+      </div>
+
+      <section className="generic-editor-grid">
+        <article className="card form-section-block">
+          <SectionHead number="01" title="Medidas y terminacion" text="Estos valores alimentan materiales, optimizacion y planos de piezas." />
+          <div className="form-grid">
+            <label>Alto<input type="number" value={form.furniture.height} onChange={event => update("height", event.target.value)} /></label>
+            <label>Ancho<input type="number" value={form.furniture.width} onChange={event => update("width", event.target.value)} /></label>
+            <label>Profundidad<input type="number" value={form.furniture.depth} onChange={event => update("depth", event.target.value)} /></label>
+            <label>Color exterior<input value={form.furniture.color} onChange={event => update("color", event.target.value)} placeholder="Blanco - Aglomerado 18mm" /></label>
+            <label>Interior<input value={form.furniture.interior} onChange={event => update("interior", event.target.value)} placeholder="Blanco - Aglomerado 18mm" /></label>
+            <label>Tirador<input value={form.furniture.handles} onChange={event => update("handles", event.target.value)} placeholder="Manija, manijon o push" /></label>
+            <label className="form-wide">Detalle<textarea value={form.furniture.details} onChange={event => update("details", event.target.value)} placeholder="Ejemplo: con cajones, puertas, estantes, laterales vistos, zocalo, etc." /></label>
+          </div>
+        </article>
+
+        <article className="card library-card">
+          <span className="kicker">Siguiente mejora</span>
+          <h3>Editor conjunto</h3>
+          <p>Para cocinas completas conviene una vista de composicion: cada bajo, alacena, despensero o escobero como modulo movible; color por frente, laterales vistos y piezas internas.</p>
+          <p>La base de calculo ya queda separada por tipo de mueble para poder conectar esa vista sin romper placard.</p>
+        </article>
+      </section>
+      <FurnitureSurveyPreview form={form} furniture={form.furniture} />
+    </>
+  );
+}
+
+function LibraryView({ view, form, save, setView }) {
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [catalogSearchInput, setCatalogSearchInput] = useState("");
+  const [catalogSearch, setCatalogSearch] = useState("");
+  const [melamineSearchInput, setMelamineSearchInput] = useState("");
+  const [melamineTypeFilter, setMelamineTypeFilter] = useState("all");
+  const [melamineGrainFilter, setMelamineGrainFilter] = useState("all");
+  const [melamineImageFilter, setMelamineImageFilter] = useState("all");
+  const [priceFavorites, setPriceFavorites] = useState(() => loadStoredPriceFavorites());
+  const [customMelamineImages, setCustomMelamineImages] = useState({});
+  const [expandedMelamine, setExpandedMelamine] = useState(null);
+  const [melamineImageStatus, setMelamineImageStatus] = useState("");
+  const [libraryNotice, setLibraryNotice] = useState("");
+  const [selectedFurnitureIds, setSelectedFurnitureIds] = useState([]);
+  const catalog = loadStoredCatalog();
+  const melamineColors = extractMelamineColors(catalog);
+  const currentFurnitureTitle = FURNITURE_TYPES.find(type => type.id === form.selectedFurnitureType)?.title || "Sin mueble activo";
+  const savedProjects = loadLibraryProjects();
+  const savedFurniture = loadLibraryFurniture();
+  const visibleProjects = filterLibraryItems(savedProjects, search);
+  const visibleFurniture = filterLibraryItems(savedFurniture, search);
+  const visibleCatalog = searchCatalog(catalog, catalogSearch);
+  const visibleMelamineColors = filterMelamineColors(melamineColors, customMelamineImages, {
+    search: melamineSearchInput,
+    type: melamineTypeFilter,
+    grain: melamineGrainFilter,
+    image: melamineImageFilter
+  });
+
+  useEffect(() => {
+    loadMelamineImages().then(setCustomMelamineImages).catch(() => setCustomMelamineImages({}));
+  }, []);
+
+  function loadSavedForm(savedForm, target = "editor") {
+    const normalized = normalizeImportedForm(savedForm);
+    save(normalized, { record: false });
+    if (target === "brief") {
+      setView("brief");
+      return;
+    }
+    if (!normalized.selectedFurnitureType) {
+      setView("newFurniture");
+      return;
+    }
+    setView(normalized.selectedFurnitureType === "placard" ? "placardEditor" : "genericEditor");
+  }
+
+  function addFurnitureToCurrentProject(savedForm) {
+    const result = buildProjectWithSavedFurniture(form, [savedForm]);
+    if (!result.count) {
+      loadSavedForm(savedForm, "editor");
+      return;
+    }
+    save(result.form);
+    setLibraryNotice(`${result.count} mueble(s) agregado(s) al proyecto actual.`);
+  }
+
+  function addSelectedFurnitureToCurrentProject() {
+    const selectedItems = savedFurniture.filter(item => selectedFurnitureIds.includes(item.id));
+    const result = buildProjectWithSavedFurniture(form, selectedItems.map(item => item.form));
+    if (!result.count) return;
+    save(result.form);
+    setSelectedFurnitureIds([]);
+    setLibraryNotice(`${result.count} mueble(s) agregado(s) al proyecto actual.`);
+  }
+
+  function toggleFurnitureSelection(id) {
+    setSelectedFurnitureIds(current => current.includes(id)
+      ? current.filter(item => item !== id)
+      : [...current, id]);
+  }
+
+  function buildProjectWithSavedFurniture(baseForm, savedForms = []) {
+    let nextForm = baseForm;
+    let addedCount = 0;
+
+    savedForms.forEach((savedForm, batchIndex) => {
+    const saved = normalizeImportedForm(savedForm);
+    const sourceType = saved.selectedFurnitureType;
+    const sourceModules = kitchenModulesFromForm(saved);
+    const modulesToAdd = sourceModules.length
+      ? sourceModules
+      : COMPOSITION_FURNITURE_TYPES.includes(sourceType)
+        ? [makeKitchenModule(sourceType, 0, saved)]
+        : [];
+
+    if (!modulesToAdd.length) {
+      return;
+    }
+
+      const layout = normalizeKitchenLayout(nextForm.kitchenLayout, nextForm);
+    const wallId = layout.wallView || "principal";
+    const wall = getKitchenWallSpec(layout, wallId);
+    const sameWallModules = layout.modules.filter(module => (module.wallId || "principal") === wallId);
+    let cursor = sameWallModules.reduce((max, module) => Math.max(max, Number(module.x || 0) + Number(module.width || 0)), 0);
+    const imported = modulesToAdd.map((module, index) => {
+      const next = normalizeKitchenModule({
+        ...module,
+          id: `mod-${Date.now()}-${batchIndex}-${index}`,
+        wallId,
+        x: Math.min(cursor, Math.max(0, Number(wall.width || 3000) - Number(module.width || 0))),
+        y: defaultKitchenModuleY(module.type, module.height, wall.height)
+      }, index, saved);
+      cursor += Number(next.width || 0);
+      return clampKitchenModuleToWall(next, wall);
+    });
+
+      nextForm = {
+        ...nextForm,
+      selectedFurnitureType: "cocina",
+      kitchenLayout: {
+        ...layout,
+        modules: sortKitchenModulesForView([...layout.modules, ...imported]),
+        selectedModuleId: imported[0]?.id || layout.selectedModuleId
+      }
+      };
+      addedCount += imported.length;
+    });
+
+    return { form: nextForm, count: addedCount };
+  }
+
+  function applyLibrarySearch() {
+    setSearch(searchInput);
+  }
+
+  function applyCatalogSearch() {
+    setCatalogSearch(catalogSearchInput);
+  }
+
+  function clearMelamineFilters() {
+    setMelamineSearchInput("");
+    setMelamineTypeFilter("all");
+    setMelamineGrainFilter("all");
+    setMelamineImageFilter("all");
+  }
+
+  function cycleProductPriority(product) {
+    const code = product.codigo;
+    const group = materialPreferenceGroup({ item: product.descripcion });
+    setPriceFavorites(current => {
+      const existing = current.find(item => item.codigo === code);
+      const next = existing
+        ? existing.rank >= 9
+          ? current.filter(item => item.codigo !== code)
+          : current.map(item => item.codigo === code ? { ...item, group, rank: Number(item.rank || 0) + 1 } : item)
+        : [...current, { codigo: code, group, rank: 1 }];
+      saveStoredPriceFavorites(next);
+      return next;
+    });
+  }
+
+  function clearProductPriority(code) {
+    setPriceFavorites(current => {
+      const next = current.filter(item => item.codigo !== code);
+      saveStoredPriceFavorites(next);
+      return next;
+    });
+  }
+
+  function productPriority(code) {
+    return priceFavorites.find(item => item.codigo === code);
+  }
+
+  async function importMelamineImageFolder(event) {
+    const files = [...(event.target.files || [])].filter(file => file.type.startsWith("image/"));
+    event.target.value = "";
+    if (!files.length) return;
+    setMelamineImageStatus("Procesando imagenes...");
+
+    const nextImages = { ...customMelamineImages };
+    let matched = 0;
+
+    for (const file of files) {
+      const color = findColorForImageFile(file, melamineColors);
+      if (!color) continue;
+      nextImages[color.key] = {
+        ...(nextImages[color.key] || {}),
+        imageUrl: await fileToReducedDataUrl(file),
+        fileName: file.name,
+        importedAt: new Date().toISOString()
+      };
+      matched += 1;
+    }
+
+    await saveMelamineImages(nextImages);
+    setCustomMelamineImages(nextImages);
+    setMelamineImageStatus(`Imagenes asignadas: ${matched} de ${files.length}.`);
+  }
+
+  async function importSingleMelamineImage(color, file) {
+    if (!file || !file.type.startsWith("image/")) return;
+    const nextImages = {
+      ...customMelamineImages,
+      [color.key]: {
+        ...(customMelamineImages[color.key] || {}),
+        imageUrl: await fileToReducedDataUrl(file),
+        fileName: file.name,
+        importedAt: new Date().toISOString()
+      }
+    };
+    await saveMelamineImages(nextImages);
+    setCustomMelamineImages(nextImages);
+    setMelamineImageStatus(`Imagen cargada para ${color.label}.`);
+  }
+
+  async function setMelamineGrain(color, grain) {
+    const nextImages = {
+      ...customMelamineImages,
+      [color.key]: {
+        ...(customMelamineImages[color.key] || {}),
+        grain,
+        updatedAt: new Date().toISOString()
+      }
+    };
+    await saveMelamineImages(nextImages);
+    setCustomMelamineImages(nextImages);
+  }
+
+  function openMelamineImage(color) {
+    const custom = customMelamineImages[color.key];
+    setExpandedMelamine({
+      ...color,
+      imageUrl: custom?.imageUrl || color.imageUrl,
+      source: custom ? `Archivo local: ${custom.fileName}` : color.source
+    });
+  }
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <span className="kicker">Biblioteca</span>
+          <h2>{libraryTitle(view)}</h2>
+          <p>Base para reutilizar muebles, precios, materiales y colores sin mezclarlo con la produccion del proyecto actual.</p>
+        </div>
+        <div className="page-head-actions">
+          <button type="button" className={view === "libraryFurniture" ? "" : "secondary"} onClick={() => setView("libraryFurniture")}>Muebles</button>
+          <button type="button" className={view === "libraryPrices" ? "" : "secondary"} onClick={() => setView("libraryPrices")}>Precios</button>
+          <button type="button" className={view === "libraryColors" ? "" : "secondary"} onClick={() => setView("libraryColors")}>Colores</button>
+        </div>
+      </div>
+
+      {view === "libraryFurniture" ? (
+        <>
+          <section className="card library-card">
+            <div className="library-search-row">
+              <div>
+                <span className="kicker">Activo</span>
+                <h3>{currentFurnitureTitle}</h3>
+                <p>Al usar Guardar y descargar, el proyecto y el mueble quedan guardados aca para buscarlos por numero o nombre.</p>
+              </div>
+              <label>Buscar<input value={searchInput} onChange={event => setSearchInput(event.target.value)} onKeyDown={event => event.key === "Enter" && applyLibrarySearch()} placeholder="Numero, nombre, cliente o tipo" /></label>
+              <button type="button" className="secondary" onClick={applyLibrarySearch}>Buscar</button>
+              <button type="button" onClick={() => setView("newFurniture")}>Crear mueble</button>
+              {selectedFurnitureIds.length ? <button type="button" onClick={addSelectedFurnitureToCurrentProject}>Agregar seleccionados ({selectedFurnitureIds.length})</button> : null}
+            </div>
+            {libraryNotice ? <p className="library-notice">{libraryNotice}</p> : null}
+          </section>
+
+          <section className="library-grid">
+            <article className="card library-card">
+              <span className="kicker">Proyectos guardados</span>
+              <h3>{visibleProjects.length} proyecto(s)</h3>
+              <div className="library-card-grid">
+                {visibleProjects.map(project => (
+                  <LibraryItemCard
+                    key={project.number}
+                    item={project}
+                    typeLabel="Proyecto"
+                    onOpen={() => loadSavedForm(project.form, "brief")}
+                  />
+                ))}
+                {!visibleProjects.length ? <p>No hay proyectos guardados con esa busqueda.</p> : null}
+              </div>
+            </article>
+            <article className="card library-card">
+              <span className="kicker">Muebles guardados</span>
+              <h3>{visibleFurniture.length} mueble(s)</h3>
+              <div className="library-card-grid">
+                {visibleFurniture.map(item => (
+                  <LibraryItemCard
+                    key={item.id}
+                    item={item}
+                    typeLabel="Mueble"
+                    onOpen={() => loadSavedForm(item.form, "editor")}
+                    onAddToProject={() => addFurnitureToCurrentProject(item.form)}
+                    selected={selectedFurnitureIds.includes(item.id)}
+                    onToggleSelect={() => toggleFurnitureSelection(item.id)}
+                  />
+                ))}
+                {!visibleFurniture.length ? <p>No hay muebles guardados con esa busqueda.</p> : null}
+              </div>
+            </article>
+          </section>
+        </>
+      ) : null}
+
+      {view === "libraryPrices" ? (
+        <section className="card library-card">
+          <div className="library-search-row">
+            <div>
+              <span className="kicker">Catalogo cargado</span>
+              <h3>{catalog.length} productos disponibles</h3>
+              <p>Marca prioridad 1, 2, 3, etc. Produccion usa el primero que coincida con cada material o herraje, pero despues lo podes cambiar manualmente.</p>
+            </div>
+            <label>Buscar producto<input value={catalogSearchInput} onChange={event => setCatalogSearchInput(event.target.value)} onKeyDown={event => event.key === "Enter" && applyCatalogSearch()} placeholder="Ej: guia, fondo, blanco, minifix" /></label>
+            <button type="button" className="secondary" onClick={applyCatalogSearch}>Buscar</button>
+          </div>
+
+          <div className="catalog-library-list">
+            {visibleCatalog.map(product => (
+              <CatalogProductRow
+                key={product.codigo}
+                product={product}
+                priority={productPriority(product.codigo)}
+                onCyclePriority={() => cycleProductPriority(product)}
+                onClearPriority={() => clearProductPriority(product.codigo)}
+              />
+            ))}
+            {!visibleCatalog.length ? <p>No hay productos con esa busqueda.</p> : null}
+          </div>
+        </section>
+      ) : null}
+
+      {view === "libraryColors" ? (
+        <section className="card library-card">
+          <span className="kicker">Melamina</span>
+          <h3>{visibleMelamineColors.length} de {melamineColors.length} colores detectados</h3>
+          <p>Se toman productos que contengan aglomerado o MDF. La veta marcada aca define si en produccion la pieza puede rotar o debe respetar orientacion.</p>
+          <div className="melamine-filter-row">
+            <label>Buscar color
+              <input value={melamineSearchInput} onChange={event => setMelamineSearchInput(event.target.value)} placeholder="Ej: roble, blanco, mdf, grafito" />
+            </label>
+            <label>Tipo
+              <select value={melamineTypeFilter} onChange={event => setMelamineTypeFilter(event.target.value)}>
+                <option value="all">Todos</option>
+                <option value="aglomerado">Aglomerado</option>
+                <option value="mdf">MDF</option>
+              </select>
+            </label>
+            <label>Veta
+              <select value={melamineGrainFilter} onChange={event => setMelamineGrainFilter(event.target.value)}>
+                <option value="all">Todas</option>
+                <option value="yes">Con veta</option>
+                <option value="no">Sin veta</option>
+              </select>
+            </label>
+            <label>Imagen
+              <select value={melamineImageFilter} onChange={event => setMelamineImageFilter(event.target.value)}>
+                <option value="all">Todas</option>
+                <option value="with">Con imagen</option>
+                <option value="without">Sin imagen</option>
+              </select>
+            </label>
+            <button type="button" className="secondary" onClick={clearMelamineFilters}>Limpiar</button>
+          </div>
+          <div className="melamine-actions">
+            <label className="file-button">
+              Cargar carpeta de muestras
+              <input type="file" accept="image/*" multiple webkitdirectory="" onChange={importMelamineImageFolder} />
+            </label>
+            <small>{melamineImageStatus || `Mostrando ${visibleMelamineColors.length}. Los nombres de archivo deben parecerse al color: Roble Moro.jpg, Blanco Nature.png, etc.`}</small>
+          </div>
+          <div className="melamine-library-grid">
+            {visibleMelamineColors.map(color => (
+              <MelamineColorCard
+                key={color.key}
+                color={color}
+                customImage={customMelamineImages[color.key]}
+                onOpen={() => openMelamineImage(color)}
+                onImportImage={file => importSingleMelamineImage(color, file)}
+                onSetGrain={grain => setMelamineGrain(color, grain)}
+              />
+            ))}
+            {!visibleMelamineColors.length ? <p>No hay colores con esos filtros.</p> : null}
+          </div>
+        </section>
+      ) : null}
+
+      {expandedMelamine ? (
+        <MelamineImageModal color={expandedMelamine} onClose={() => setExpandedMelamine(null)} />
+      ) : null}
+    </>
+  );
+}
+
+function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, selectedType }) {
+  const [surveyEnvironment, setSurveyEnvironment] = useState(() => form.kitchenLayout?.surveyEnvironmentId || "");
+  const [showInstallations, setShowInstallations] = useState(true);
+  const [showObstacles, setShowObstacles] = useState(true);
+  const [showIslandRear, setShowIslandRear] = useState(false);
+  const [modelId, setModelId] = useState(KITCHEN_MODELS[0].id);
+  const [draggingModule, setDraggingModule] = useState(null);
+  const [editorNotice, setEditorNotice] = useState("");
+  const canvasRef = React.useRef(null);
+  const planner = normalizeKitchenLayout(form.kitchenLayout, form);
+  const activeWallId = planner.wallView || "principal";
+  const activeWall = getKitchenWallSpec(planner, activeWallId);
+  const environmentId = surveyEnvironment || form.environments?.[0]?.id;
+  const surveyZones = getFurnitureSurveyZones(form, environmentId, activeWallId, activeWall);
+  const allModules = sortKitchenModulesForView(kitchenModulesFromForm(form));
+  const modules = allModules.filter(module => (module.wallId || "principal") === activeWallId);
+  const layoutMode = planner.mode || "lineal";
+  const selectedId = modules.some(module => module.id === planner.selectedModuleId)
+    ? planner.selectedModuleId
+    : modules[0]?.id || "";
+  const selected = modules.find(module => module.id === selectedId) || modules[0];
+  const bounds = kitchenCanvasBounds(modules, planner);
+  const emptySpaces = kitchenEmptySpacesForWall(modules, activeWall);
+  const canvasScale = 2.4;
+  const surveyWarnings = modules.flatMap(module => {
+    const edges = cabinetSurveyPieces(module, BOARD_THICKNESS);
+    return surveyZones.flatMap(point => [
+      ...(edges.some(edge => overlapsSurveyRect(edge, point.rect)) ? [`${module.name}: posible interferencia con ${point.label}`] : []),
+      ...((module.contentMode === "drawers" || module.rear?.contentMode === "drawers") && overlapsSurveyRect(module, point.rect)
+        ? [`${module.name}: revisá si querés mantener los cajones frente a ${point.label} o pasarlos a otro módulo.`] : [])
+    ]);
+  });
+  const guideWarnings = modules.flatMap(module => {
+    const frontDepth = module.rear ? Math.floor(module.depth / 2) :
+      module.depth - (module.wallId === "island" && module.islandBack === "board" ? BOARD_THICKNESS : 0);
+    const faces = [[module, frontDepth, "frente"], ...(module.rear ? [[module.rear, module.depth - frontDepth, "contrafrente"]] : [])];
+    return faces.flatMap(([face, depth, label]) => {
+      if (face.contentMode === "doors" && (module.rear || module.type === "esquinero" || Number(face.doorCount) > 2)) {
+        return [`${module.name} (${label}): los apoyos de las puertas requieren revisión; no se generan bases automáticamente.`];
+      }
+      if (face.contentMode !== "drawers" || !(Number(face.drawerSmall) > 0 || Number(face.drawerLarge) > 0)) return [];
+      if (!fittingGuideLength(depth - 50)) return [`${module.name} (${label}): la profundidad no admite una guía estándar del placard.`];
+      const stack = Number(face.drawerSmall || 0) * 140 + Number(face.drawerLarge || 0) * (module.type === "bajoMesada" ? 285 : 300);
+      if (stack > module.height - BOARD_THICKNESS) return [`${module.name} (${label}): los frentes de cajón no entran en altura.`];
+      if (module.rear) return [`${module.name} (${label}): las guías de doble frente requieren definir el apoyo antes de perforar.`];
+      return [];
+    });
+  });
+  const roomDepth = Number(form.environments?.find(item => item.id === environmentId)?.availableDepth);
+  const openingWarnings = findCabinetOpeningConflicts(allModules.filter(module =>
+    (module.wallId !== "island" || planner.includeIsland) && (module.wallId !== "lateral" || planner.mode !== "lineal")
+  ), {
+    roomDepth: roomDepth > 0 ? roomDepth : Infinity,
+    layout: planner
+  }).filter(({ module }) => (module.wallId || "principal") === activeWallId);
+  const suggestedX = selected ? suggestSurveyShift(
+    selected, modules.filter(module => module.id !== selected.id),
+    surveyZones.map(zone => zone.rect), activeWall.width, BOARD_THICKNESS
+  ) : null;
+  const suggestedShelf = selected ? suggestShelfPosition(selected, surveyZones.map(point => ({
+    ...point.rect,
+    downOnly: point.group === "installations" && /agua|desag/i.test(point.label),
+    margin: point.group === "installations" && /agua|desag/i.test(point.label) ? Math.min(10, point.rect.margin) : point.rect.margin
+  })), BOARD_THICKNESS) : null;
+  const suggestedResize = selected ? suggestSurveyResize(
+    selected, modules.filter(module => module.id !== selected.id),
+    surveyZones.map(zone => zone.rect), activeWall.width, BOARD_THICKNESS, 200, sameResizeHardware
+  ) : null;
+  const selectedContentModes = selected ? (KITCHEN_CONTENT_MODES[selected.type] || ["doors", "open"]) : [];
+  const kitchenColorOptions = getKitchenEditorColorOptions();
+
+  function commitModules(nextModules, nextSelectedId = selectedId, options = {}) {
+    const activeLayout = normalizeKitchenLayout(form.kitchenLayout, form);
+    const currentWallId = activeLayout.wallView || "principal";
+    const currentWall = getKitchenWallSpec(activeLayout, currentWallId);
+    const normalizedActive = sortKitchenModulesForView(nextModules)
+      .map((module, index) => normalizeKitchenModule({ ...module, wallId: currentWallId }, index, form))
+      .map(module => clampKitchenModuleToWall(module, currentWall))
+      .flatMap(splitKitchenDoorModule);
+    const otherModules = activeLayout.modules.filter(module => (module.wallId || "principal") !== currentWallId);
+    const normalized = sortKitchenModulesForView(ensureUniqueKitchenModuleIds([...otherModules, ...normalizedActive]));
+    const selectedModule = normalizedActive.find(module => module.id === nextSelectedId) || normalizedActive[0];
+    save({
+      ...form,
+      selectedFurnitureType: form.selectedFurnitureType === "cocina" ? "cocina" : (selectedModule?.type || form.selectedFurnitureType),
+      furniture: selectedModule ? {
+        ...form.furniture,
+        type: KITCHEN_MODULE_PRESETS[selectedModule.type]?.title || form.furniture.type,
+        width: selectedModule.width,
+        height: selectedModule.height,
+        depth: selectedModule.depth,
+        color: selectedModule.frontColor,
+        interior: selectedModule.interiorColor,
+        handles: selectedModule.handles,
+        details: selectedModule.notes
+      } : form.furniture,
+      kitchenLayout: {
+        ...activeLayout,
+        mode: layoutMode,
+        selectedModuleId: selectedModule?.id || "",
+        modules: normalized
+      }
+    }, options);
+  }
+
+  function updateLayoutMode(mode) {
+    const currentLayout = normalizeKitchenLayout(form.kitchenLayout, form);
+    const nextWallView = mode === "lineal" && currentLayout.wallView === "lateral" ? "principal" : currentLayout.wallView;
+    save({
+      ...form,
+      selectedFurnitureType: "cocina",
+      kitchenLayout: {
+        ...currentLayout,
+        mode,
+        wallView: nextWallView
+      }
+    });
+  }
+
+  function updatePlanner(key, value) {
+    const activeLayout = normalizeKitchenLayout(form.kitchenLayout, form);
+    const nextWallView = key === "includeIsland" && !value && activeLayout.wallView === "island"
+      ? "principal"
+      : activeLayout.wallView;
+    const nextLayout = {
+      ...activeLayout,
+      wallView: nextWallView,
+      [key]: value
+    };
+    const nextModules = activeLayout.modules.map(module => (
+      clampKitchenModuleToWall(module, getKitchenWallSpec(nextLayout, module.wallId || "principal"))
+    ));
+    save({
+      ...form,
+      selectedFurnitureType: "cocina",
+      kitchenLayout: {
+        ...nextLayout,
+        modules: nextModules
+      }
+    });
+  }
+
+  function updateActiveWallDimension(axis, value) {
+    const keys = kitchenWallDimensionKeys(activeWallId);
+    if (!keys[axis]) return;
+    updatePlanner(keys[axis], Number(value) || 0);
+  }
+
+  function setActiveKitchenWall(wallId) {
+    const nextLayout = normalizeKitchenLayout(form.kitchenLayout, form);
+    const nextSelected = nextLayout.modules.find(module => (module.wallId || "principal") === wallId)?.id || "";
+    save({
+      ...form,
+      selectedFurnitureType: "cocina",
+      kitchenLayout: {
+        ...nextLayout,
+        wallView: wallId,
+        selectedModuleId: nextSelected
+      }
+    });
+  }
+
+  function createRecommendation() {
+    const layout = normalizeKitchenLayout(form.kitchenLayout, form);
+    const recommended = makeRecommendedKitchenModules(layout, form, activeWallId);
+    commitModules(recommended, recommended[0]?.id || "");
+    setEditorNotice(recommended.length ? "Se genero una distribucion recomendada para esta vista." : "No se generaron modulos para esta vista.");
+  }
+
+  function updateSelected(key, value) {
+    if (!selected) return;
+    if (key === "width") {
+      updateSelectedWidth(value);
+      return;
+    }
+    if (key === "type") {
+      const preset = KITCHEN_MODULE_PRESETS[value] || KITCHEN_MODULE_PRESETS.bajoMesada;
+      commitModules(modules.map(module => module.id === selected.id ? {
+        ...module,
+        type: value,
+        modelId: "",
+        internalDivider: false,
+        zone: preset.zone,
+        name: preset.title,
+        height: preset.height,
+        depth: preset.depth,
+        y: defaultKitchenModuleY(value, preset.height, activeWall.height),
+        doorCount: preset.doors ? defaultDoorCountForModule(value, module.width) : 0,
+        shelves: preset.shelves,
+        drawerSmall: 0,
+        drawerLarge: 0,
+        contentMode: preset.doors ? "doors" : "open"
+      } : module), selected.id);
+      return;
+    }
+    if (key === "depth" && selected.rear && value < 400 && (selected.contentMode === "drawers" || selected.rear.contentMode === "drawers")) {
+      setEditorNotice("Para usar cajones en esta isla, la profundidad total debe ser de al menos 400 mm.");
+      return;
+    }
+    if (key === "height") {
+      commitModules(modules.map(module => module.id === selected.id ? {
+        ...module,
+        height: value,
+        y: defaultKitchenModuleY(module.type, value, activeWall.height)
+      } : module), selected.id);
+      return;
+    }
+    if (key === "drawerSmall" || key === "drawerLarge") {
+      if (value > 0 && selected.rear && selected.depth < 400) {
+        setEditorNotice("Para usar cajones en esta isla, la profundidad total debe ser de al menos 400 mm.");
+        return;
+      }
+      commitModules(modules.map(module => module.id === selected.id ? {
+        ...module,
+        [key]: value,
+        contentMode: Number(value || 0) > 0 ? "drawers" : module.contentMode,
+        doorCount: Number(value || 0) > 0 ? 0 : module.doorCount
+      } : module), selected.id);
+      return;
+    }
+    if (key === "doorCount") {
+      commitModules(modules.map(module => module.id === selected.id ? {
+        ...module,
+        doorCount: value,
+        contentMode: Number(value || 0) > 0 ? "doors" : (module.contentMode === "doors" ? "open" : module.contentMode),
+        drawerSmall: Number(value || 0) > 0 ? 0 : module.drawerSmall,
+        drawerLarge: Number(value || 0) > 0 ? 0 : module.drawerLarge
+      } : module), selected.id);
+      return;
+    }
+    commitModules(modules.map(module => module.id === selected.id ? { ...module, [key]: value } : module), selected.id);
+  }
+
+  function updateSelectedWidth(value) {
+    if (!selected) return;
+    const width = Math.max(150, Number(value) || 150);
+    commitModules(modules.map(module => module.id === selected.id ? { ...module, width } : module), selected.id);
+  }
+
+  function setModuleConfiguration(kind) {
+    if (!selected) return;
+    if (!selectedContentModes.includes(kind)) return;
+    if (kind === "drawers" && selected.rear && selected.depth < 400) {
+      setEditorNotice("Para usar cajones en esta isla, la profundidad total debe ser de al menos 400 mm.");
+      return;
+    }
+    const preset = KITCHEN_MODULE_PRESETS[selected.type] || KITCHEN_MODULE_PRESETS.bajoMesada;
+    const next = {
+      ...selected,
+      contentMode: kind,
+      doorCount: kind === "doors" ? defaultDoorCountForModule(selected.type, selected.width) : 0,
+      drawerSmall: kind === "drawers" ? Math.max(1, Number(selected.drawerSmall || 0)) : 0,
+      drawerLarge: kind === "drawers" ? Number(selected.drawerLarge || 0) : 0,
+      shelves: kind === "open" ? Math.max(1, Number(selected.shelves || preset.shelves || 1)) : Number(selected.shelves || 0)
+    };
+    commitModules(modules.map(module => module.id === selected.id ? next : module), selected.id);
+  }
+
+  function applyDrawerPreset(presetId) {
+    if (!selected) return;
+    const preset = KITCHEN_DRAWER_PRESETS.find(item => item.id === presetId) || KITCHEN_DRAWER_PRESETS[0];
+    if (preset.mode === "drawers" && selected.rear && selected.depth < 400) {
+      setEditorNotice("Para usar cajones en esta isla, la profundidad total debe ser de al menos 400 mm.");
+      return;
+    }
+    commitModules(modules.map(module => module.id === selected.id ? {
+      ...module,
+      contentMode: preset.mode,
+      drawerSmall: preset.small,
+      drawerLarge: preset.large,
+      doorCount: preset.mode === "doors" ? defaultDoorCountForModule(module.type, module.width) : 0,
+      shelves: preset.mode === "doors" ? Math.max(1, Number(module.shelves || 1)) : 0
+    } : module), selected.id);
+  }
+
+  function reorderSelected(direction) {
+    if (!selected) return;
+    const zone = kitchenModuleZone(selected);
+    const zoneModules = modules.filter(module => kitchenModuleZone(module) === zone).sort((a, b) => Number(a.x || 0) - Number(b.x || 0));
+    const index = zoneModules.findIndex(module => module.id === selected.id);
+    const swapIndex = index + direction;
+    if (index < 0 || swapIndex < 0 || swapIndex >= zoneModules.length) return;
+    const swapped = [...zoneModules];
+    [swapped[index], swapped[swapIndex]] = [swapped[swapIndex], swapped[index]];
+    const startX = zone === "base" || zone === "upper" ? kitchenZoneStartX(modules) : 0;
+    const resequenced = resequenceKitchenZone(swapped, zone, startX, activeWall.height);
+    commitModules(modules.map(module => kitchenModuleZone(module) === zone ? resequenced.shift() : module), selected.id);
+  }
+
+  function startModuleDrag(module, event) {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = canvas.getBoundingClientRect();
+    setDraggingModule({
+      id: module.id,
+      offsetX: (event.clientX - rect.left) * canvasScale - Number(module.x || 0),
+      offsetY: (event.clientY - rect.top) * canvasScale - Number(module.y || 0)
+    });
+  }
+
+  useEffect(() => {
+    if (!draggingModule) return undefined;
+
+    function handlePointerMove(event) {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const module = modules.find(item => item.id === draggingModule.id);
+      if (!module) return;
+      const maxX = Math.max(0, Number(activeWall.width || bounds.width) - Number(module.width || 0));
+      const maxY = Math.max(0, Number(activeWall.height || bounds.height) - Number(module.height || 0));
+      const nextX = Math.min(maxX, Math.max(0, Math.round((((event.clientX - rect.left) * canvasScale) - draggingModule.offsetX) / 10) * 10));
+      const nextY = Math.min(maxY, Math.max(0, Math.round((((event.clientY - rect.top) * canvasScale) - draggingModule.offsetY) / 10) * 10));
+      const snapped = snapKitchenModulePosition(
+        { x: nextX, y: nextY },
+        module,
+        modules.filter(item => item.id !== draggingModule.id),
+        activeWall
+      );
+      commitModules(modules.map(item => item.id === draggingModule.id ? { ...item, x: snapped.x, y: snapped.y } : item), draggingModule.id, { record: false });
+    }
+
+    function stopDragging() {
+      setDraggingModule(null);
+    }
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", stopDragging);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", stopDragging);
+    };
+  }, [draggingModule, modules, bounds.width, bounds.height, activeWall.width, activeWall.height]);
+
+  function addModule() {
+    const { id, type, label, ...configuration } = KITCHEN_MODELS.find(model => model.id === modelId);
+    const baseModule = makeKitchenModule(type, modules.length, form);
+    const candidate = {
+      ...baseModule,
+      ...configuration,
+      modelId: id,
+      name: label,
+      wallId: activeWallId,
+      zone: activeWallId === "island" ? "island" : (configuration.zone || baseModule.zone)
+    };
+    const placement = candidate.width <= activeWall.width && candidate.height <= activeWall.height
+      ? findKitchenModulePlacement(modules, candidate, activeWall)
+      : null;
+    if (!placement) {
+      setEditorNotice(`No hay espacio libre para agregar ${label} con sus medidas estándar.`);
+      return;
+    }
+    const module = { ...candidate, ...placement };
+    commitModules([...modules, module], module.id);
+    setEditorNotice(`${label} agregado en un espacio libre.`);
+  }
+
+  function addIsland() {
+    const nextLayout = {
+      ...normalizeKitchenLayout(form.kitchenLayout, form),
+      includeIsland: true,
+      wallView: "island"
+    };
+    const islandWall = getKitchenWallSpec(nextLayout, "island");
+    const candidate = {
+      ...makeKitchenModule("bajoMesada", allModules.length, form),
+      name: `Isla ${allModules.filter(item => (item.wallId || "principal") === "island").length + 1}`,
+      wallId: "island",
+      width: KITCHEN_MODULE_PRESETS.bajoMesada.width,
+      depth: KITCHEN_MODULE_PRESETS.bajoMesada.depth,
+      x: 0,
+      y: defaultKitchenModuleY("bajoMesada", KITCHEN_MODULE_PRESETS.bajoMesada.height, islandWall.height),
+      zone: "island",
+      visibleLeft: true,
+      visibleRight: true,
+      visibleTop: true
+    };
+    const placement = findKitchenModulePlacement(allModules.filter(item => item.wallId === "island"), candidate, islandWall);
+    if (!placement || placement.width !== candidate.width || placement.height !== candidate.height) {
+      setEditorNotice("No hay espacio para otro módulo estándar en la isla.");
+      return;
+    }
+    const module = { ...candidate, ...placement };
+    save({
+      ...form,
+      selectedFurnitureType: "cocina",
+      kitchenLayout: {
+        ...nextLayout,
+        selectedModuleId: module.id,
+        modules: [...allModules, module]
+      }
+    });
+  }
+
+  function removeSelected() {
+    if (!selected) return;
+    const next = modules.filter(module => module.id !== selected.id);
+    commitModules(next, next[0]?.id || "");
+  }
+
+  function clearAllModules() {
+    commitModules([], "");
+    setEditorNotice("Se eliminaron los modulos de esta vista.");
+  }
+
+  function moveSelected(dx, dy) {
+    if (!selected) return;
+    const maxX = Math.max(0, Number(activeWall.width || 3000) - Number(selected.width || 0));
+    const maxY = Math.max(0, Number(activeWall.height || KITCHEN_ROOM_HEIGHT) - Number(selected.height || 0));
+    commitModules(modules.map(module => module.id === selected.id ? {
+      ...module,
+      x: Math.min(maxX, Math.max(0, Number(selected.x || 0) + dx)),
+      y: Math.min(maxY, Math.max(0, Number(selected.y || 0) + dy))
+    } : module), selected.id);
+  }
+
+  function alignLinear() {
+    const grouped = modules.reduce((acc, module) => {
+      const zone = module.zone || KITCHEN_MODULE_PRESETS[module.type]?.zone || "base";
+      acc[zone] = [...(acc[zone] || []), module];
+      return acc;
+    }, {});
+    const next = [];
+    Object.entries(grouped).forEach(([zone, list]) => {
+      let cursor = 0;
+      list
+        .sort((a, b) => Number(a.x || 0) - Number(b.x || 0))
+        .forEach(module => {
+          next.push({ ...module, x: cursor, y: zone === "island" ? module.y : defaultKitchenModuleY(module.type, module.height, activeWall.height) });
+          cursor += Number(module.width || 0);
+        });
+    });
+    commitModules(next, selected?.id);
+  }
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <span className="kicker">Editor conjunto</span>
+          <h2>{form.selectedFurnitureType === "cocina" ? "Editor cocina" : `Editor ${selectedType?.title || "modulo"}`}</h2>
+          <p>{form.selectedFurnitureType === "cocina" ? "Arma la cocina por paredes: bajos, alacenas, despenseros, escoberos e islas en una misma vista frontal." : "Edita el modulo como parte de una pared o como mueble individual, con medidas, contenido y colores."}</p>
+        </div>
+        <div className="page-head-actions">
+          <button type="button" className="secondary" onClick={onBrief}>Ficha de trabajo</button>
+          <button type="button" onClick={onNext}>Continuar a produccion</button>
+        </div>
+      </div>
+      {editorNotice ? <p className="editor-notice">{editorNotice}</p> : null}
+
+      <section className="kitchen-editor-layout">
+        <aside className="card kitchen-module-panel">
+          <span className="kicker">Distribucion</span>
+          <div className="layout-mode-grid">
+            <button type="button" className={layoutMode === "lineal" ? "selected" : "secondary"} onClick={() => updateLayoutMode("lineal")}>Lineal</button>
+            <button type="button" className={layoutMode === "l" ? "selected" : "secondary"} onClick={() => updateLayoutMode("l")}>En L</button>
+            <button type="button" className={layoutMode === "paredes" ? "selected" : "secondary"} onClick={() => updateLayoutMode("paredes")}>Varias paredes</button>
+          </div>
+
+          <div className="kitchen-wall-tabs">
+            {availableKitchenWallTabs(planner).map(tab => (
+              <button
+                type="button"
+                key={tab.id}
+                className={activeWallId === tab.id ? "selected" : "secondary"}
+                onClick={() => setActiveKitchenWall(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="kitchen-recommend-card">
+            <span className="kicker">Recomendar modulos</span>
+            <label>{activeWallId === "island" ? "Ancho isla" : "Ancho de esta pared"}
+              <input type="number" value={activeWall.width} onChange={event => updateActiveWallDimension("width", event.target.value)} />
+            </label>
+            <label>{activeWallId === "island" ? "Alto isla" : "Alto de esta pared"}
+              <input type="number" value={activeWall.height} onChange={event => updateActiveWallDimension("height", event.target.value)} />
+            </label>
+            {activeWallId === "island" ? (
+              <label>Profundidad isla
+                <input type="number" value={activeWall.depth || planner.islandDepth} onChange={event => updateActiveWallDimension("depth", event.target.value)} />
+              </label>
+            ) : null}
+            {layoutMode === "l" || layoutMode === "paredes" ? (
+              <label>Pared lateral al lado
+                <select value={planner.sideWallPosition} onChange={event => updatePlanner("sideWallPosition", event.target.value)}>
+                  <option value="derecha">Derecha de la principal</option>
+                  <option value="izquierda">Izquierda de la principal</option>
+                </select>
+              </label>
+            ) : null}
+            <div className="layout-mode-grid kitchen-planner-options">
+              <button type="button" aria-pressed={planner.plannerBase} className={planner.plannerBase ? "selected" : "secondary"} onClick={() => updatePlanner("plannerBase", !planner.plannerBase)}>Bajos hasta 900 mm</button>
+              <button type="button" aria-pressed={planner.plannerUpper} className={planner.plannerUpper ? "selected" : "secondary"} onClick={() => updatePlanner("plannerUpper", !planner.plannerUpper)}>Alacenas desde 1500 mm</button>
+              {(layoutMode === "l" || layoutMode === "paredes") ? (
+                <button type="button" aria-pressed={planner.plannerCorner} className={planner.plannerCorner ? "selected" : "secondary"} onClick={() => updatePlanner("plannerCorner", !planner.plannerCorner)}>Mueble esquinero</button>
+              ) : null}
+              <button type="button" aria-pressed={planner.plannerPantry} className={planner.plannerPantry ? "selected" : "secondary"} onClick={() => updatePlanner("plannerPantry", !planner.plannerPantry)}>Incluir despensero</button>
+              <button type="button" aria-pressed={planner.plannerEscobero} className={planner.plannerEscobero ? "selected" : "secondary"} onClick={() => updatePlanner("plannerEscobero", !planner.plannerEscobero)}>Incluir escobero</button>
+              <button type="button" aria-pressed={planner.includeIsland} className={planner.includeIsland ? "selected" : "secondary"} onClick={() => updatePlanner("includeIsland", !planner.includeIsland)}>Incluir isla</button>
+            </div>
+            <div className="kitchen-count-grid">
+              <label>Bajos<input type="number" min="0" value={planner.plannerBaseCount} onChange={event => updatePlanner("plannerBaseCount", Number(event.target.value) || 0)} /></label>
+              <label>Alacenas<input type="number" min="0" value={planner.plannerUpperCount} onChange={event => updatePlanner("plannerUpperCount", Number(event.target.value) || 0)} /></label>
+              <label>Desp.<input type="number" min="0" value={planner.plannerPantryCount} onChange={event => updatePlanner("plannerPantryCount", Number(event.target.value) || 0)} /></label>
+              <label>Escob.<input type="number" min="0" value={planner.plannerEscoberoCount} onChange={event => updatePlanner("plannerEscoberoCount", Number(event.target.value) || 0)} /></label>
+            </div>
+            <button type="button" onClick={createRecommendation}>Rellenar automatico</button>
+            <small>Usa anchos estandar de 200 a 1200 mm. Si no cierra exacto, deja el ultimo como medida especial.</small>
+          </div>
+
+          <label>Modelo estándar
+            <select value={modelId} onChange={event => setModelId(event.target.value)}>
+              {KITCHEN_MODELS.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
+            </select>
+          </label>
+          <div className="module-add-grid">
+            <button type="button" className="secondary" onClick={addModule}>Agregar modelo</button>
+            <button type="button" className="secondary" onClick={addIsland}>Isla de un frente</button>
+          </div>
+          <button type="button" className="ghost" onClick={alignLinear}>Ordenar por linea</button>
+          <button type="button" className="secondary" onClick={onLibrary}>Agregar mueble guardado</button>
+          <button type="button" className="danger subtle-danger" disabled={!modules.length} onClick={clearAllModules}>Eliminar todos</button>
+
+          <div className="module-list">
+            {modules.map(module => (
+              <button
+                type="button"
+                key={module.id}
+                className={module.id === selected?.id ? "module-list-item selected" : "module-list-item"}
+                onClick={() => commitModules(modules, module.id)}
+              >
+                <strong>{module.name}</strong>
+                <small>{module.width} x {module.height} x {module.depth}</small>
+              </button>
+            ))}
+            {!modules.length ? <p>No hay modulos en esta vista.</p> : null}
+          </div>
+        </aside>
+
+        <article className="card kitchen-workspace-card">
+          <div className="kitchen-workspace-head">
+            <div>
+              <span className="kicker">Vista frontal</span>
+              <h3>{activeWall.label}</h3>
+            </div>
+            <small>{modules.length} modulo(s) - {activeWall.width} x {activeWall.height} mm</small>
+            {activeWallId === "island" && modules.some(module => module.rear) ? (
+              <button type="button" className="secondary" aria-pressed={showIslandRear} onClick={() => setShowIslandRear(value => !value)}>
+                {showIslandRear ? "Ver frente" : "Ver contrafrente"}
+              </button>
+            ) : null}
+          </div>
+          <div className="kitchen-canvas-scroll">
+            <div
+              className={draggingModule ? "kitchen-canvas is-dragging" : "kitchen-canvas"}
+              ref={canvasRef}
+              style={{ width: `${bounds.width / canvasScale}px`, height: `${bounds.height / canvasScale}px` }}
+            >
+              <KitchenLayoutGuides mode={layoutMode} planner={planner} wall={activeWall} wallId={activeWallId} />
+              <KitchenEmptySpaces spaces={activeWallId === "island" && showIslandRear
+                ? emptySpaces.map(space => ({ ...space, x: activeWall.width - space.x - space.width }))
+                : emptySpaces} scale={canvasScale} />
+              {modules.map(module => (
+                <KitchenModuleBlock
+                  key={module.id}
+                  module={activeWallId === "island" && showIslandRear ? {
+                    ...module,
+                    x: activeWall.width - module.x - module.width,
+                    doorCount: 0, drawerSmall: 0, drawerLarge: 0, shelves: 0,
+                    ...module.rear
+                  } : module}
+                  selected={module.id === selected?.id}
+                  scale={canvasScale}
+                  onSelect={() => commitModules(modules, module.id)}
+                  onDragStart={activeWallId === "island" && showIslandRear ? () => {} : startModuleDrag}
+                />
+              ))}
+              <span className="kitchen-floor-line" />
+              {surveyZones.filter(point => point.group === "installations" ? showInstallations : showObstacles).map(({ id, group, rect, label }) => (
+                <span key={id} className={`kitchen-survey-marker ${group}`} title={label}
+                  style={{ left: rect.x / canvasScale, top: rect.y / canvasScale, width: rect.width / canvasScale, height: rect.height / canvasScale }}>
+                  {label}
+                </span>
+              ))}
+            </div>
+          </div>
+          <div className="layout-mode-grid kitchen-planner-options">
+            <label>Ambiente del relevamiento<select value={environmentId || ""} onChange={event => setSurveyEnvironment(event.target.value)}>
+              {(form.environments || []).map(environment => <option key={environment.id} value={environment.id}>{environment.name}</option>)}
+            </select></label>
+            <button type="button" aria-pressed={showInstallations} className={showInstallations ? "selected" : "secondary"} onClick={() => setShowInstallations(value => !value)}>Instalaciones</button>
+            <button type="button" aria-pressed={showObstacles} className={showObstacles ? "selected" : "secondary"} onClick={() => setShowObstacles(value => !value)}>Obstáculos</button>
+          </div>
+          {surveyWarnings.length ? <ul className="editor-notice">{surveyWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul> : null}
+          {guideWarnings.length ? <ul className="editor-notice">{guideWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul> : null}
+          {openingWarnings.length ? <ul className="editor-notice">{openingWarnings.map(({ module, label, obstacle }, index) =>
+            <li key={index}>{module.name}: {label} puede chocar al abrir con {obstacle}.</li>
+          )}</ul> : null}
+          {suggestedShelf !== null ? <div className="editor-notice">
+            <p>{selected.name}: mover el estante a {suggestedShelf} mm desde el borde superior.</p>
+            <button type="button" className="secondary" onClick={() => updateSelected("shelfTop", suggestedShelf)}>Mover estante</button>
+          </div> : null}
+          {suggestedX !== null ? <div className="editor-notice">
+            <p>{selected.name}: posición actual {selected.x} mm, propuesta {suggestedX} mm desde la izquierda.</p>
+            <button type="button" className="secondary" onClick={() => updateSelected("x", suggestedX)}>Aplicar desplazamiento</button>
+          </div> : null}
+          {suggestedResize ? <div className="editor-notice">
+            <strong>Ajuste de anchos sin cambiar el ancho total</strong>
+            {suggestedResize.map(module => <p key={module.id}>{module.name}: {modules.find(item => item.id === module.id).width} → {module.width} mm</p>)}
+            <svg role="img" aria-label="Comparación de la unión entre módulos" viewBox={`0 0 ${suggestedResize[0].width + suggestedResize[1].width} 140`} width="100%" height="70">
+              {[modules.find(item => item.id === suggestedResize[0].id).width, suggestedResize[0].width].map((width, index) => (
+                <g key={index}>
+                  <rect x="0" y={index * 72} width="100%" height="56" fill="none" stroke="currentColor" strokeWidth="4" />
+                  <line x1={width} x2={width} y1={index * 72} y2={index * 72 + 56} stroke={index ? "#1e9875" : "currentColor"} strokeWidth="8" />
+                </g>
+              ))}
+            </svg>
+            <button type="button" className="secondary" onClick={() => {
+              const adjusted = new Map(suggestedResize.map(module => [module.id, module]));
+              commitModules(modules.map(module => adjusted.get(module.id) || module), selected.id);
+            }}>Aplicar anchos</button>
+          </div> : null}
+        </article>
+
+        <aside className="card kitchen-inspector">
+          <span className="kicker">Modulo seleccionado</span>
+          {selected ? (
+            <>
+              {activeWallId === "island" && selected.type === "bajoMesada" ? (
+                <div className="form-grid compact-form-grid">
+                  <label>Parte trasera de la isla
+                    <select value={selected.rear ? "double" : selected.islandBack} onChange={event => {
+                      if (event.target.value !== "double") {
+                        commitModules(modules.map(module => module.id === selected.id
+                          ? { ...module, rear: null, islandBack: event.target.value } : module), selected.id);
+                        return;
+                      }
+                      if (selected.depth < 400 && selected.contentMode === "drawers") {
+                        setEditorNotice("Para conservar los cajones, la profundidad total debe ser de al menos 400 mm.");
+                        return;
+                      }
+                      updateSelected("rear", { contentMode: "doors", doorCount: defaultDoorCountForModule("bajoMesada", selected.width), shelves: 1, drawerSmall: 0, drawerLarge: 0, frontColor: selected.frontColor });
+                    }}>
+                      <option value="none">Sin fondo</option>
+                      <option value="board">Fondo de placa</option>
+                      <option value="double">Doble frente</option>
+                    </select>
+                  </label>
+                  {selected.rear ? <>
+                    <label>Contenido del contrafrente
+                      <select value={selected.rear.contentMode} onChange={event => {
+                        const contentMode = event.target.value;
+                        updateSelected("rear", { ...selected.rear, contentMode,
+                          doorCount: contentMode === "doors" ? defaultDoorCountForModule("bajoMesada", selected.width) : 0,
+                          drawerSmall: contentMode === "drawers" ? 1 : 0, drawerLarge: 0,
+                          shelves: contentMode === "drawers" ? 0 : 1
+                        });
+                      }}>
+                        <option value="doors">Puertas</option>
+                        <option value="drawers" disabled={selected.depth < 400}>Cajones</option>
+                        <option value="open">Abierto</option>
+                      </select>
+                    </label>
+                    {Object.entries(selected.rear.contentMode === "drawers" ? { drawerSmall: "Cajones chicos atrás", drawerLarge: "Cajones grandes atrás" } : selected.rear.contentMode === "doors" ? { doorCount: "Puertas atrás", shelves: "Estantes atrás" } : { shelves: "Estantes atrás" }).map(([key, label]) => (
+                      <label key={key}>{label}{key === "doorCount"
+                        ? <select value={selected.rear.doorCount} onChange={event => updateSelected("rear", { ...selected.rear, doorCount: Number(event.target.value) })}><option value={1}>1</option><option value={2}>2</option></select>
+                        : <input type="number" min="0" value={selected.rear[key]} onChange={event => updateSelected("rear", { ...selected.rear, [key]: Math.max(0, Math.floor(Number(event.target.value))) })} />}</label>
+                    ))}
+                    <KitchenColorControl label="Color contrafrente" value={selected.rear.frontColor} options={kitchenColorOptions} onChange={frontColor => updateSelected("rear", { ...selected.rear, frontColor })} />
+                  </> : null}
+                </div>
+              ) : null}
+              <div className="form-grid compact-form-grid">
+                <label>Nombre<input value={selected.name} onChange={event => updateSelected("name", event.target.value)} /></label>
+                <label>Tipo
+                  <select value={selected.type} onChange={event => updateSelected("type", event.target.value)}>
+                    {KITCHEN_MODULE_TYPES.map(type => <option key={type} value={type}>{KITCHEN_MODULE_PRESETS[type].title}</option>)}
+                  </select>
+                </label>
+                <KitchenMeasureControl label="Ancho" value={selected.width} options={KITCHEN_WIDTH_OPTIONS} onChange={value => updateSelected("width", value)} />
+                <KitchenMeasureControl label="Alto" value={selected.height} options={KITCHEN_HEIGHT_OPTIONS[selected.type] || [selected.height]} onChange={value => updateSelected("height", value)} />
+                <KitchenMeasureControl label="Profundidad" value={selected.depth} options={KITCHEN_DEPTH_OPTIONS[selected.type] || [selected.depth]} onChange={value => updateSelected("depth", value)} />
+                <label>Estantes<input type="number" value={selected.shelves} onChange={event => updateSelected("shelves", Number(event.target.value) || 0)} /></label>
+                {selectedContentModes.includes("doors") ? <label>Puertas<select value={selected.doorCount} onChange={event => updateSelected("doorCount", Number(event.target.value))}><option value={0}>Sin puertas</option><option value={1}>1</option><option value={2}>2</option></select></label> : null}
+                {selectedContentModes.includes("drawers") ? <label>Cajones chicos<input type="number" min="0" value={selected.drawerSmall} onChange={event => updateSelected("drawerSmall", Number(event.target.value) || 0)} /></label> : null}
+                {selectedContentModes.includes("drawers") ? <label>Cajones grandes<input type="number" min="0" value={selected.drawerLarge} onChange={event => updateSelected("drawerLarge", Number(event.target.value) || 0)} /></label> : null}
+                <KitchenColorControl label="Color frente" value={selected.frontColor} options={kitchenColorOptions} onChange={value => updateSelected("frontColor", value)} />
+                <KitchenColorControl label="Color interior" value={selected.interiorColor} options={kitchenColorOptions} onChange={value => updateSelected("interiorColor", value)} />
+                <KitchenColorControl label="Color exterior" value={selected.exteriorColor} options={kitchenColorOptions} onChange={value => updateSelected("exteriorColor", value)} />
+                <label>Tirador
+                  <select value={selected.handles} onChange={event => updateSelected("handles", event.target.value)}>
+                    <option value="manija">Manija</option>
+                    <option value="manijon">Manijon</option>
+                    <option value="push">Push</option>
+                  </select>
+                </label>
+              </div>
+              <div className="module-config-row">
+                {selectedContentModes.map(mode => (
+                  <button
+                    type="button"
+                    key={mode}
+                    className={selected.contentMode === mode ? "selected" : "secondary"}
+                    onClick={() => setModuleConfiguration(mode)}
+                  >
+                    {KITCHEN_CONTENT_MODE_LABELS[mode]}
+                  </button>
+                ))}
+              </div>
+              {selected.type === "bajoMesada" ? (
+                <div className="drawer-preset-grid">
+                  {KITCHEN_DRAWER_PRESETS.map(preset => (
+                    <button
+                      type="button"
+                      key={preset.id}
+                      className={selected.drawerSmall === preset.small && selected.drawerLarge === preset.large && selected.contentMode === preset.mode ? "selected" : "secondary"}
+                      onClick={() => applyDrawerPreset(preset.id)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <div className="visible-side-row">
+                {selected.type === "escobero" ? <label><input type="checkbox" checked={selected.internalDivider} onChange={event => updateSelected("internalDivider", event.target.checked)} /> División interior</label> : null}
+                <label><input type="checkbox" checked={selected.visibleLeft} onChange={event => updateSelected("visibleLeft", event.target.checked)} /> Lateral izquierdo visto</label>
+                <label><input type="checkbox" checked={selected.visibleRight} onChange={event => updateSelected("visibleRight", event.target.checked)} /> Lateral derecho visto</label>
+                <label><input type="checkbox" checked={selected.visibleTop} onChange={event => updateSelected("visibleTop", event.target.checked)} /> Piso/techo visto</label>
+              </div>
+              <div className="module-move-grid">
+                <button type="button" className="secondary" onClick={() => moveSelected(-50, 0)}>← 50</button>
+                <button type="button" className="secondary" onClick={() => moveSelected(50, 0)}>50 →</button>
+                <button type="button" className="secondary" onClick={() => moveSelected(0, -50)}>↑ 50</button>
+                <button type="button" className="secondary" onClick={() => moveSelected(0, 50)}>50 ↓</button>
+                <button type="button" className="secondary" onClick={() => reorderSelected(-1)}>Antes</button>
+                <button type="button" className="secondary" onClick={() => reorderSelected(1)}>Despues</button>
+              </div>
+              <textarea value={selected.notes} onChange={event => updateSelected("notes", event.target.value)} placeholder="Notas del modulo..." />
+              <button type="button" className="danger" onClick={removeSelected}>Eliminar modulo</button>
+            </>
+          ) : (
+            <p>Agrega un modulo para empezar.</p>
+          )}
+        </aside>
+      </section>
+
+      <RoomModelPreview layout={planner} modules={allModules} surveyForm={form} />
+      <div className="bottom-actions">
+        <button type="button" onClick={onNext}>Continuar a produccion</button>
+      </div>
+    </>
+  );
+}
+
+function KitchenMeasureControl({ label, value, options = [], onChange }) {
+  const [manual, setManual] = useState(false);
+  const numericValue = Number(value || 0);
+  const cleanOptions = [...new Set(options.map(option => Number(option)).filter(Boolean))].sort((a, b) => a - b);
+  const isStandard = cleanOptions.includes(numericValue);
+
+  useEffect(() => {
+    setManual(!isStandard);
+  }, [isStandard, numericValue]);
+
+  return (
+    <label>{label}
+      <select value={!manual && isStandard ? String(numericValue) : "especial"} onChange={event => {
+        if (event.target.value === "especial") {
+          setManual(true);
+          return;
+        }
+        setManual(false);
+        onChange(Number(event.target.value) || 1);
+      }}>
+        {cleanOptions.map(option => <option key={option} value={option}>{option} mm</option>)}
+        <option value="especial">Medida especial</option>
+      </select>
+      {manual ? (
+        <input type="number" value={numericValue} onChange={event => onChange(Number(event.target.value) || 1)} />
+      ) : null}
+    </label>
+  );
+}
+
+function KitchenColorControl({ label, value, options = [], onChange }) {
+  const listId = React.useId();
+  return (
+    <label>{label}
+      <span className="kitchen-color-control">
+        <i style={{ background: materialColor(value) }} aria-hidden="true" />
+        <input list={listId} value={value || ""} onChange={event => onChange(event.target.value)} placeholder="Buscar o escribir color" />
+      </span>
+      <datalist id={listId}>
+        {options.map(option => <option value={option} key={option} />)}
+      </datalist>
+    </label>
+  );
+}
+
+function getKitchenEditorColorOptions() {
+  const catalogColors = extractMelamineColors(loadStoredCatalog()).map(color => (
+    `${color.label} - ${color.type || "Aglomerado"} ${color.thickness || "18"}mm`
+  ));
+  return Array.from(new Set([DEFAULT_COLOR, ...catalogColors])).sort((a, b) => a.localeCompare(b, "es"));
+}
+
+function KitchenLayoutGuides({ mode, planner, wall, wallId }) {
+  const width = Number(wall?.width || planner?.plannerWidth || 0);
+  const height = Number(wall?.height || planner?.plannerHeight || 0);
+  const label = wallId === "island"
+    ? "Vista isla"
+    : wallId === "lateral"
+      ? `Pared lateral ${planner?.sideWallPosition === "izquierda" ? "izquierda" : "derecha"}`
+      : "Pared principal";
+  return (
+    <>
+      <span className={`kitchen-wall-guide main wall-${wallId || "principal"}`}><em>{label}</em></span>
+      <span className="kitchen-wall-measure width">{width} mm</span>
+      <span className="kitchen-wall-measure height">{height} mm</span>
+      {mode === "l" && wallId === "principal" ? <span className="kitchen-corner-note">L con pared lateral a la {planner?.sideWallPosition || "derecha"}</span> : null}
+      {mode === "paredes" && wallId === "principal" ? <span className="kitchen-corner-note">Varias paredes: editar una vista por vez</span> : null}
+    </>
+  );
+}
+
+function KitchenEmptySpaces({ spaces, scale }) {
+  return (
+    <>
+      {(spaces || []).map((space, index) => (
+        <span
+          key={`${space.id}-${index}-${space.x}`}
+          className="kitchen-empty-space"
+          style={{
+            left: `${Number(space.x || 0) / scale}px`,
+            top: `${Number(space.y || 0) / scale}px`,
+            width: `${Number(space.width || 0) / scale}px`,
+            height: `${Number(space.height || 0) / scale}px`
+          }}
+        >
+          <em>{space.label}: {Math.round(space.width)} x {Math.round(space.height)} mm</em>
+        </span>
+      ))}
+    </>
+  );
+}
+
+function KitchenModuleBlock({ module, selected, scale, onSelect, onDragStart }) {
+  const x = Number(module.x || 0) / scale;
+  const y = Number(module.y || 0) / scale;
+  const width = Number(module.width || 1) / scale;
+  const height = Number(module.height || 1) / scale;
+  const doorCount = Math.max(0, Number(module.doorCount || 0));
+  const drawerSmall = Math.max(0, Number(module.drawerSmall || 0));
+  const drawerLarge = Math.max(0, Number(module.drawerLarge || 0));
+  const drawers = [
+    ...Array.from({ length: drawerSmall }).map((_, index) => ({ key: `s-${index}`, height: 140 })),
+    ...Array.from({ length: drawerLarge }).map((_, index) => ({ key: `l-${index}`, height: 285 }))
+  ];
+  const shelfCount = Math.max(0, Number(module.shelves || 0));
+  const frontColor = materialColor(module.frontColor);
+  const interiorColor = materialColor(module.interiorColor);
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className={`${selected ? "kitchen-module-block selected" : "kitchen-module-block"} module-type-${module.type || "base"}`}
+      style={{
+        left: `${x}px`,
+        top: `${y}px`,
+        width: `${width}px`,
+        height: `${height}px`,
+        "--module-front": frontColor,
+        "--module-interior": interiorColor,
+        "--module-exterior": materialColor(module.exteriorColor)
+      }}
+      onClick={event => event.stopPropagation()}
+      onPointerDown={event => {
+        onSelect();
+        onDragStart(module, event);
+      }}
+      onKeyDown={event => event.key === "Enter" && onSelect()}
+    >
+      <span className="module-shell" />
+      {doorCount && !drawers.length ? Array.from({ length: doorCount }).map((_, index) => (
+        <span key={`door-${index}`} className="module-door" style={{ left: `${(index / doorCount) * 100}%`, width: `${100 / doorCount}%` }} />
+      )) : null}
+      {drawers.length ? (
+        <span className="module-drawer-stack">
+          {drawers.map(drawer => <i key={drawer.key} style={{ height: `${Math.max(22, drawer.height / scale)}px` }} />)}
+        </span>
+      ) : null}
+      {!drawers.length && shelfCount ? Array.from({ length: shelfCount }).map((_, index) => (
+        <span key={`shelf-${index}`} className="module-shelf" style={{ top: `${(shelfCount === 1 && module.shelfTop != null ? module.shelfTop / module.height : (index + 1) / (shelfCount + 1)) * 100}%` }} />
+      )) : null}
+      {module.visibleLeft ? <span className="visible-side left" /> : null}
+      {module.visibleRight ? <span className="visible-side right" /> : null}
+      {module.visibleTop ? <span className="visible-side top" /> : null}
+      <strong>{module.name}</strong>
+      <small>{module.width} x {module.height}</small>
+    </div>
+  );
+}
+
+function layoutModeLabel(mode) {
+  if (mode === "l") return "Cocina en L";
+  if (mode === "paredes") return "Cocina con varias paredes";
+  if (mode === "isla") return "Cocina con isla";
+  return "Cocina lineal";
+}
+
+function LibraryItemCard({ item, typeLabel, onOpen, onAddToProject, selected, onToggleSelect }) {
+  const form = item.form || {};
+  const placard = form.placard || {};
+  const furnitureType = item.furnitureType || form.selectedFurnitureType || "mueble";
+  const title = item.name || `${typeLabel} ${item.number || ""}`.trim();
+  const measureText = summarizeFurnitureMeasure(form);
+  const description = summarizeLibraryItem(item, form);
+
+  return (
+    <article className="library-tile">
+      {onToggleSelect ? (
+        <button
+          type="button"
+          className={selected ? "library-select-toggle selected" : "library-select-toggle"}
+          onClick={onToggleSelect}
+          aria-label={selected ? "Quitar de seleccion" : "Seleccionar mueble"}
+        >
+          {selected ? "1" : "+"}
+        </button>
+      ) : null}
+      <button type="button" className="library-tile-main" onClick={onOpen}>
+      <LibraryThumbnail placard={placard} furnitureType={furnitureType} />
+      <span className="library-tile-body">
+        <strong>{item.number ? `${item.number} - ${title}` : title}</strong>
+        <em>{description}</em>
+        <small>{measureText} · {formatDate(item.updatedAt)}</small>
+      </span>
+      </button>
+      {onAddToProject ? (
+        <button type="button" className="library-tile-action secondary" onClick={onAddToProject}>
+          Agregar al proyecto
+        </button>
+      ) : null}
+    </article>
+  );
+}
+
+function LibraryThumbnail({ placard, furnitureType }) {
+  const cells = Array.isArray(placard?.cells) && placard.cells.length ? placard.cells : [{ width: 1 }, { width: 1 }];
+  const total = cells.reduce((sum, cell) => sum + Number(cell.width || 1), 0) || cells.length;
+  let left = 0;
+
+  return (
+    <span className="library-thumb" aria-hidden="true">
+      <i className="library-thumb-case" />
+      {cells.map((cell, index) => {
+        const width = (Number(cell.width || 1) / total) * 100;
+        const style = { left: `${left}%`, width: `${width}%` };
+        left += width;
+        return (
+          <b key={cell.id || index} style={style}>
+            {cell.hasBaulera === false ? null : <u />}
+            {(cell.shelves || []).slice(0, 2).map((shelf, shelfIndex) => <u key={shelf.id || shelfIndex} />)}
+            {(cell.drawers || []).length ? <mark /> : null}
+          </b>
+        );
+      })}
+      <small>{furnitureType}</small>
+    </span>
+  );
+}
+
+function summarizeFurnitureMeasure(form) {
+  const placard = form?.placard || {};
+  const furniture = form?.furniture || {};
+  const width = Number(placard.width || furniture.width || 0);
+  const height = Number(placard.height || furniture.height || 0);
+  const depth = Number(placard.depth || furniture.depth || 0);
+  return [width, height, depth].filter(Boolean).join(" x ") || "Sin medidas";
+}
+
+function summarizeLibraryItem(item, form) {
+  const type = FURNITURE_TYPES.find(furniture => furniture.id === (item.furnitureType || form.selectedFurnitureType))?.title || "Mueble";
+  const client = item.client || [form.client?.firstName, form.client?.lastName].filter(Boolean).join(" ") || "sin cliente";
+  return `${type} · ${client}`.slice(0, 64);
+}
+
+function CatalogProductRow({ product, priority, onCyclePriority, onClearPriority }) {
+  return (
+    <article className={priority ? "catalog-product-row is-priority" : "catalog-product-row"}>
+      <span className="priority-actions">
+        <button
+          type="button"
+          className={priority ? "priority-button active" : "priority-button"}
+          onClick={onCyclePriority}
+          title="Click para subir prioridad"
+        >
+          {priority ? `★${priority.rank}` : "☆"}
+        </button>
+        {priority ? (
+          <button type="button" className="priority-clear-button" onClick={onClearPriority} title="Limpiar prioridad">
+            ×
+          </button>
+        ) : null}
+      </span>
+      <div>
+        <strong>{product.codigo}</strong>
+        <span>{product.descripcion}</span>
+      </div>
+      <em>{formatCurrency(product.precio)}</em>
+    </article>
+  );
+}
+
+function MelamineColorCard({ color, customImage, onOpen, onImportImage, onSetGrain }) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const imageUrl = customImage?.imageUrl || color.imageUrl;
+  const canShowImage = imageUrl && !imageFailed;
+  const hasCustomImage = Boolean(customImage?.imageUrl);
+  const source = customImage ? "Archivo local" : color.source;
+  const grain = customImage?.grain || color.defaultGrain;
+  const searchUrl = `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(`${color.label} melamina ${color.type}`)}`;
+
+  return (
+    <article className="melamine-color-card">
+      <span className="melamine-swatch" style={{ "--fallback-swatch": color.fallback }}>
+        <button type="button" onClick={onOpen} aria-label={`Ampliar muestra ${color.label}`}>
+          {canShowImage ? (
+            <img src={imageUrl} alt={`Muestra ${color.label}`} loading="lazy" onError={() => setImageFailed(true)} />
+          ) : (
+            <i aria-hidden="true" />
+          )}
+        </button>
+      </span>
+      <span className="melamine-color-info">
+        <strong>{color.label}</strong>
+        <em>{[color.type, color.thickness ? `${color.thickness} mm` : ""].filter(Boolean).join(" · ") || "Melamina"}</em>
+        <small>{canShowImage ? `Imagen: ${source}` : "Sin imagen cargada"}</small>
+        <span className="melamine-status-tags">
+          <b className={hasCustomImage ? "ok" : ""}>{hasCustomImage ? "Imagen cargada" : "Sin imagen"}</b>
+          <b className={grain === "yes" ? "grain" : "free"}>{grain === "yes" ? "Con veta" : "Sin veta"}</b>
+        </span>
+      </span>
+      <span className="melamine-card-actions">
+        <label>
+          Cargar imagen
+          <input
+            type="file"
+            accept="image/*"
+            onChange={event => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              onImportImage(file);
+            }}
+          />
+        </label>
+        <a href={searchUrl} target="_blank" rel="noreferrer">Buscar imagen</a>
+      </span>
+      <span className="melamine-grain-toggle">
+        <button type="button" className={grain === "yes" ? "active" : ""} onClick={() => onSetGrain("yes")}>Veta si</button>
+        <button type="button" className={grain === "no" ? "active" : ""} onClick={() => onSetGrain("no")}>Veta no</button>
+      </span>
+    </article>
+  );
+}
+
+function MelamineImageModal({ color, onClose }) {
+  const hasImage = Boolean(color.imageUrl);
+
+  return (
+    <div className="melamine-modal-backdrop" onClick={onClose}>
+      <article className="melamine-modal" onClick={event => event.stopPropagation()}>
+        <button type="button" className="melamine-modal-close" onClick={onClose} aria-label="Cerrar">×</button>
+        <div className="melamine-modal-image" style={{ "--fallback-swatch": color.fallback }}>
+          {hasImage ? <img src={color.imageUrl} alt={`Muestra ampliada ${color.label}`} /> : <i aria-hidden="true" />}
+        </div>
+        <div>
+          <strong>{color.label}</strong>
+          <span>{[color.type, color.thickness ? `${color.thickness} mm` : "", color.source].filter(Boolean).join(" · ")}</span>
+        </div>
+      </article>
+    </div>
+  );
+}
+
+function libraryTitle(view) {
+  if (view === "libraryPrices") return "Precios y materiales";
+  if (view === "libraryColors") return "Colores de melamina";
+  return "Muebles guardados";
+}
+
+function filterLibraryItems(items, search) {
+  const query = String(search || "").trim().toLowerCase();
+  if (!query) return items;
+  return items.filter(item => [
+    item.number,
+    item.name,
+    item.client,
+    item.furnitureType
+  ].some(value => String(value || "").toLowerCase().includes(query)));
+}
+
+function filterMelamineColors(colors, images = {}, filters = {}) {
+  const query = normalizeLooseText(filters.search);
+  return colors.filter(color => {
+    const custom = images[color.key] || {};
+    const grain = custom.grain || color.defaultGrain;
+    const hasImage = Boolean(custom.imageUrl || color.imageUrl);
+    const haystack = normalizeLooseText(`${color.label} ${color.type} ${color.thickness} ${color.raw}`);
+
+    if (query && !haystack.includes(query)) return false;
+    if (filters.type === "aglomerado" && color.type !== "Aglomerado") return false;
+    if (filters.type === "mdf" && color.type !== "MDF") return false;
+    if (filters.grain === "yes" && grain !== "yes") return false;
+    if (filters.grain === "no" && grain !== "no") return false;
+    if (filters.image === "with" && !hasImage) return false;
+    if (filters.image === "without" && hasImage) return false;
+    return true;
+  });
+}
+
+function formatDate(value) {
+  if (!value) return "";
+  try {
+    return new Date(value).toLocaleDateString("es-AR");
+  } catch {
+    return "";
+  }
+}
+
+function extractMelamineColors(catalog) {
+  const seen = new Set();
+  return catalog
+    .map(product => buildMelamineColor(product))
+    .filter(Boolean)
+    .filter(color => {
+      const key = color.key;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => a.label.localeCompare(b.label, "es"));
+}
+
+function buildMelamineColor(product) {
+  const description = String(product?.descripcion || "").trim();
+  if (!/aglomerado|mdf/i.test(description)) return null;
+  const label = cleanMelamineLabel(description);
+  const swatch = findMelamineSwatch(description, label);
+  const labelKey = normalizeLooseText(label);
+  return {
+    key: normalizeLooseText(`${label} ${detectMelamineType(description)}`),
+    labelKey,
+    raw: description,
+    label,
+    type: detectMelamineType(description),
+    thickness: detectMelamineThickness(description),
+    imageUrl: "",
+    source: swatch ? "Referencia externa no aplicada" : "",
+    fallback: fallbackMelamineColor(label),
+    defaultGrain: inferDefaultGrain(label)
+  };
+}
+
+function cleanMelamineLabel(description) {
+  const cleaned = String(description || "")
+    .replace(/\b(MELAMINA|PLACA|TABLERO|TABL\.?|AGLOMERADO|MDF|MDP|RH|HIDROFUGO|HIDR[OÓ]FUGO)\b/gi, " ")
+    .replace(/\b\d+(?:[,.]\d+)?\s*MM\b/gi, " ")
+    .replace(/\b\d+\s*[Xx]\s*\d+\b/g, " ")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[-_/]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return toTitleCase(cleaned || description);
+}
+
+function detectMelamineType(description) {
+  if (/mdf/i.test(description)) return "MDF";
+  if (/aglomerado|mdp/i.test(description)) return "Aglomerado";
+  return "";
+}
+
+function detectMelamineThickness(description) {
+  const match = String(description || "").match(/(\d+(?:[,.]\d+)?)\s*MM/i);
+  return match ? match[1].replace(",", ".") : "";
+}
+
+function findMelamineSwatch(description, label) {
+  const haystack = normalizeLooseText(`${description} ${label}`);
+  return [...MELAMINE_SWATCHES]
+    .sort((a, b) => b.key.length - a.key.length)
+    .find(swatch => haystack.includes(swatch.key));
+}
+
+function masisaSwatchUrl(slug) {
+  return `${MASISA_SWATCH_BASE}/${encodeURIComponent(slug)}.jpg?height=600&name=${encodeURIComponent(slug)}.jpg&width=600`;
+}
+
+function fallbackMelamineColor(label) {
+  const text = normalizeLooseText(label);
+  if (text.includes("NEGRO")) return "#1c1c1a";
+  if (text.includes("BLANCO")) return "#f5f4ef";
+  if (text.includes("GRIS") || text.includes("GRAFITO") || text.includes("CENIZA")) return "#9b9b95";
+  if (text.includes("ROBLE") || text.includes("NOGAL") || text.includes("CEDRO") || text.includes("CEREZO") || text.includes("PERAL") || text.includes("OLMO") || text.includes("ACACIA")) return "#b88958";
+  if (text.includes("VERDE")) return "#607d67";
+  if (text.includes("AZUL")) return "#5c6f86";
+  if (text.includes("ROJO") || text.includes("TERRACOTA")) return "#9d4b3a";
+  return "#c8beb0";
+}
+
+function inferDefaultGrain(label) {
+  const text = normalizeLooseText(label);
+  const woodOrTexture = ["ROBLE", "NOGAL", "CEDRO", "CEREZO", "PERAL", "OLMO", "ACACIA", "FRESNO", "HAYA", "KIRI", "PARAISO", "LENGA", "GUATAMBU", "COIGUE", "CASTANO", "PINO", "HICKORY", "SAHARA", "SANTORINI", "CONCRETO", "CUMBRE", "SIERRA", "MAGMA", "LINO", "TEXTIL", "CHROMIX", "METAL", "FINELINE"];
+  const plain = ["BLANCO", "NEGRO", "GRIS", "ROJO", "AZUL", "VERDE", "AMARILLO", "VISON", "ALUMINIO", "GRAFITO"];
+  if (woodOrTexture.some(word => text.includes(word))) return "yes";
+  if (plain.some(word => text.includes(word))) return "no";
+  return "yes";
+}
+
+function buildOptimizationSettingsFromMelamine(materials, meta = {}, catalog = []) {
+  const colors = [...new Set([
+    ...(materials?.pieces || []).map(item => item.color),
+    ...(materials?.backs || []).map(item => item.color)
+  ].filter(Boolean))];
+  const catalogColors = extractMelamineColors(catalog || []);
+  return colors.reduce((settings, color) => {
+    const grain = grainForMaterialColor(color, meta, catalogColors);
+    if (grain === "no") settings[color] = "free";
+    if (grain === "yes") settings[color] = "preserve";
+    return settings;
+  }, {});
+}
+
+function grainForMaterialColor(color, meta = {}, catalogColors = []) {
+  const normalized = normalizeLooseText(color);
+  if (normalized.includes("FONDO") || normalized.includes("CHAPADUR")) return "no";
+
+  const parsed = buildMelamineColor({ descripcion: color });
+  if (parsed?.key && meta[parsed.key]?.grain) return meta[parsed.key].grain;
+
+  const matched = catalogColors.find(item => {
+    const sameType = !parsed?.type || !item.type || parsed.type === item.type;
+    return sameType && (normalized.includes(item.labelKey) || item.labelKey.includes(normalized));
+  });
+  if (matched?.key && meta[matched.key]?.grain) return meta[matched.key].grain;
+  return parsed?.defaultGrain || matched?.defaultGrain || (defaultOrientationForColor(color) === "free" ? "no" : "yes");
+}
+
+function melamineMetaFromImages(images = {}) {
+  return Object.fromEntries(Object.entries(images).map(([key, value]) => [
+    key,
+    {
+      grain: value?.grain || "",
+      fileName: value?.fileName || "",
+      importedAt: value?.importedAt || "",
+      updatedAt: value?.updatedAt || ""
+    }
+  ]));
+}
+
+function loadMelamineMetaSnapshot() {
+  return readJsonStorage(localStorage, MELAMINE_META_KEY, {});
+}
+
+function saveMelamineMetaSnapshot(images = {}) {
+  localStorage.setItem(MELAMINE_META_KEY, JSON.stringify(melamineMetaFromImages(images)));
+}
+
+function normalizeLooseText(value) {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/Ñ/g, "N")
+    .replace(/[^A-Z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function toTitleCase(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/\b([a-záéíóúñü])/g, letter => letter.toUpperCase())
+    .replace(/\bMdf\b/g, "MDF");
+}
+
+function findColorForImageFile(file, colors) {
+  const name = normalizeLooseText(file.name.replace(/\.[^.]+$/, ""));
+  return [...colors]
+    .sort((a, b) => b.labelKey.length - a.labelKey.length)
+    .find(color => {
+      if (!color.labelKey) return false;
+      return name.includes(color.labelKey) || color.labelKey.includes(name);
+    });
+}
+
+function loadMelamineImages() {
+  return openMelamineImageDb().then(db => new Promise(resolve => {
+    const request = db.transaction(MELAMINE_IMAGE_STORE, "readonly").objectStore(MELAMINE_IMAGE_STORE).getAll();
+    request.onsuccess = () => {
+      const result = {};
+      (request.result || []).forEach(item => {
+        result[item.key] = item;
+      });
+      resolve(result);
+    };
+    request.onerror = () => resolve({});
+  }));
+}
+
+function saveMelamineImages(images) {
+  return openMelamineImageDb().then(db => new Promise(resolve => {
+    saveMelamineMetaSnapshot(images);
+    const transaction = db.transaction(MELAMINE_IMAGE_STORE, "readwrite");
+    const store = transaction.objectStore(MELAMINE_IMAGE_STORE);
+    store.clear();
+    Object.entries(images || {}).forEach(([key, value]) => store.put({ ...value, key }));
+    transaction.oncomplete = resolve;
+    transaction.onerror = resolve;
+  }));
+}
+
+function openMelamineImageDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(MELAMINE_IMAGE_DB, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(MELAMINE_IMAGE_STORE)) {
+        db.createObjectStore(MELAMINE_IMAGE_STORE, { keyPath: "key" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function fileToReducedDataUrl(file) {
+  const bitmap = await createImageBitmap(file);
+  const max = 720;
+  const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  return canvas.toDataURL("image/jpeg", 0.82);
+}
+
+function Production({ form, onSettings, onBrief, onBack, onPlans, onDownloadProject, onSaveAndDownloadProject }) {
   const [showOptimization, setShowOptimization] = useState(false);
-  const [optimizationSettings, setOptimizationSettings] = useState({});
+  const settings = form.productionSettings || {};
+  const optimizationSettings = settings.orientation || {};
+  const changeSetting = (key, value) => onSettings({ ...settings, [key]: value });
+  const [melamineMeta, setMelamineMeta] = useState(() => loadMelamineMetaSnapshot());
   const [catalog, setCatalog] = useState(() => loadStoredCatalog());
   const [priceMap, setPriceMap] = useState(() => loadStoredPriceMap());
+  const [priceFavorites] = useState(() => loadStoredPriceFavorites());
   const [priceStatus, setPriceStatus] = useState("");
-  const [laborPercent, setLaborPercent] = useState(70);
-  const [manualLabor, setManualLabor] = useState("");
-  const [finalPercent, setFinalPercent] = useState(13);
+  const { laborPercent = 70, laborOverride: manualLabor = "", finalPercent = 13 } = settings;
+  const [aiRender, setAiRender] = useState(() => {
+    const cached = loadAiClientRender(form.projectNumber || "0");
+    return cached?.signature === aiRenderSignature(form) ? cached : null;
+  });
+  const [aiRenderStatus, setAiRenderStatus] = useState("");
+  const [aiRenderLoading, setAiRenderLoading] = useState(false);
   const materials = calculateMaterialsFromForm(form);
-  const optimization = calculateBoardOptimization(materials, optimizationSettings);
-  const budget = calculateBudget({ materials, optimization, catalog, priceMap, laborPercent, laborOverride: manualLabor, finalPercent });
+  const melamineOptimizationDefaults = buildOptimizationSettingsFromMelamine(materials, melamineMeta, catalog);
+  const effectiveOptimizationSettings = { ...melamineOptimizationDefaults, ...optimizationSettings };
+  const optimization = calculateBoardOptimization(materials, effectiveOptimizationSettings);
+  const budget = calculateBudget({ materials, optimization, catalog, priceMap, priceFavorites, laborPercent, laborOverride: manualLabor, finalPercent });
   const hasMaterials = materials.pieces.length || materials.backs.length || materials.hardware.length || materials.edgeBanding.length;
+  const mountingIssues = React.useMemo(() => findMountingHoleConflicts(
+    generatePiecePlans(form, calculateMaterialsFromForm(form), form.planEdits)
+  ), [form]);
+
+  useEffect(() => {
+    loadMelamineImages().then(images => setMelamineMeta(melamineMetaFromImages(images))).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const cached = loadAiClientRender(form.projectNumber || "0");
+    setAiRender(cached?.signature === aiRenderSignature(form) ? cached : null);
+    setAiRenderStatus("");
+  }, [form.projectNumber, form.selectedFurnitureType, form.placard, form.furniture]);
 
   async function loadPriceFile(event) {
     const file = event.target.files?.[0];
@@ -548,6 +4386,20 @@ function Production({ form, onBack, onPlans }) {
     saveStoredPriceMap(next);
   }
 
+  async function generateClientImagePreview() {
+    setAiRenderLoading(true);
+    setAiRenderStatus("Generando imagen para cliente...");
+    try {
+      const image = await generateAiClientRender(form, form.projectNumber || "0");
+      setAiRender(image);
+      setAiRenderStatus("Imagen generada. Se va a incluir en el ZIP del proyecto.");
+    } catch (error) {
+      setAiRenderStatus(error.message || "No se pudo generar la imagen.");
+    } finally {
+      setAiRenderLoading(false);
+    }
+  }
+
   return (
     <>
       <div className="page-head">
@@ -556,8 +4408,26 @@ function Production({ form, onBack, onPlans }) {
           <h2>Materiales y herrajes</h2>
           <p>Lista tecnica calculada desde el mueble actual. La optimizacion de placas se conecta en el siguiente paso.</p>
         </div>
-        <button type="button" className="secondary" onClick={onBack}>Volver al editor</button>
+        <div className="page-head-actions">
+          <button type="button" className="secondary" onClick={onBrief}>Ficha de trabajo</button>
+          <button type="button" className="secondary" onClick={onBack}>Volver al editor</button>
+          <button type="button" onClick={onPlans}>Continuar a planos</button>
+          <button type="button" className="secondary" onClick={onDownloadProject}>Descargar proyecto</button>
+          <button type="button" onClick={onSaveAndDownloadProject}>Guardar y descargar</button>
+        </div>
       </div>
+
+      {mountingIssues.length > 0 && (
+        <details className="card empty-panel">
+          <summary>{mountingIssues.length} interferencias de montaje para revisar</summary>
+          <ul>
+            {mountingIssues.map((issue, index) => (
+              <li key={`${issue.planId}-${index}`}>{issue.title}: {issue.labels.join(" / ")}</li>
+            ))}
+          </ul>
+          <button type="button" className="secondary" onClick={onPlans}>Ir a planos</button>
+        </details>
+      )}
 
       {!hasMaterials ? (
         <section className="card empty-panel">
@@ -573,6 +4443,15 @@ function Production({ form, onBack, onPlans }) {
             <span>Filo total<strong>{formatMmAsMeters(materials.totals.edgeBandingMm)}</strong></span>
           </div>
 
+          <PriceUploadPanel catalog={catalog} priceStatus={priceStatus} loadPriceFile={loadPriceFile} />
+
+          <AiClientRenderPanel
+            image={aiRender}
+            status={aiRenderStatus}
+            loading={aiRenderLoading}
+            onGenerate={generateClientImagePreview}
+          />
+
           <MaterialTable title="Piezas melamina 18mm" items={materials.pieces} />
           <MaterialTable title="Fondos 3mm" items={materials.backs} />
           <MaterialTable title="Herrajes" items={materials.hardware} compact />
@@ -582,14 +4461,15 @@ function Production({ form, onBack, onPlans }) {
             <button type="button" onClick={() => setShowOptimization(value => !value)}>
               {showOptimization ? "Ocultar optimizacion" : "Continuar a optimizacion de placas"}
             </button>
-            <button type="button" className="secondary" onClick={onPlans}>Ver reglas de planos</button>
+            <button type="button" className="secondary" onClick={onPlans}>Continuar a planos</button>
           </div>
 
           {showOptimization ? (
             <OptimizationSection
               optimization={optimization}
               settings={optimizationSettings}
-              setSettings={setOptimizationSettings}
+              defaults={melamineOptimizationDefaults}
+              setSettings={value => changeSetting("orientation", value)}
             />
           ) : null}
 
@@ -598,20 +4478,49 @@ function Production({ form, onBack, onPlans }) {
             optimization={optimization}
             catalog={catalog}
             priceMap={priceMap}
+            priceFavorites={priceFavorites}
             updatePriceMap={updatePriceMap}
             budget={budget}
             loadPriceFile={loadPriceFile}
             priceStatus={priceStatus}
             laborPercent={laborPercent}
-            setLaborPercent={setLaborPercent}
+            setLaborPercent={value => changeSetting("laborPercent", value)}
             manualLabor={manualLabor}
-            setManualLabor={setManualLabor}
+            setManualLabor={value => changeSetting("laborOverride", value)}
             finalPercent={finalPercent}
-            setFinalPercent={setFinalPercent}
+            setFinalPercent={value => changeSetting("finalPercent", value)}
           />
         </section>
       )}
     </>
+  );
+}
+
+function AiClientRenderPanel({ image, status, loading, onGenerate }) {
+  return (
+    <section className="card ai-render-card">
+      <div className="ai-render-copy">
+        <span className="kicker">Imagen para cliente</span>
+        <h3>Render IA fotorealista</h3>
+        <div className="ai-render-actions">
+          <button type="button" onClick={onGenerate} disabled={loading}>
+            {loading ? "Generando..." : image?.dataUrl ? "Regenerar imagen" : "Generar imagen"}
+          </button>
+          {image?.dataUrl ? <a className="button secondary" href={image.dataUrl} download="render-ia-cliente.png">Descargar imagen</a> : null}
+        </div>
+        {status ? <small>{status}</small> : null}
+      </div>
+      <div className="ai-render-preview">
+        {image?.dataUrl ? (
+          <img src={image.dataUrl} alt="Render IA para cliente" />
+        ) : (
+          <span>
+            <strong>Sin imagen generada</strong>
+            <small>Se crea desde el plano y los datos del mueble cuando la API este configurada.</small>
+          </span>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -751,16 +4660,23 @@ const PLAN_RULE_SECTIONS = [
   }
 ];
 
-function PlansView({ form, onBack }) {
+function PlansView({ form, session, onSavePlans, onBrief, onBack }) {
+  const [mountingSizes, setMountingSizes] = useState(() => loadPlanStorage("imperio-v2-mounting-sizes", {}));
   const [selectedPlanId, setSelectedPlanId] = useState("");
-  const [planEdits, setPlanEdits] = useState(() => loadPlanStorage("imperio-v2-plan-edits", {}));
+  const [planEdits, setPlanEdits] = useState(() => form.planEdits || {});
   const [planEditHistory, setPlanEditHistory] = useState([]);
-  const [savedPlanIds, setSavedPlanIds] = useState(() => loadPlanStorage("imperio-v2-saved-plan-ids", []));
+  const [savedPlanIds, setSavedPlanIds] = useState(() => form.savedPlanIds || []);
   const [draggingOperation, setDraggingOperation] = useState(null);
+  const [dimensionMode, setDimensionMode] = useState(() => loadUserPlanDimensionMode(session));
   const placard = form.placard || DEFAULT_FORM.placard;
   const materials = calculateMaterialsFromForm(form);
-  const plans = generatePiecePlans(form, materials, planEdits);
+  const plans = generatePiecePlans(form, materials, planEdits).map(plan => ({ ...plan, projectNumber: form.projectNumber }));
   const selectedPlan = plans.find(plan => plan.id === selectedPlanId) || plans[0];
+  const selectedPlanIndex = Math.max(0, plans.findIndex(plan => plan.id === selectedPlan.id));
+
+  function changeDimensionMode(mode) {
+    setDimensionMode(saveUserPlanDimensionMode(session, mode));
+  }
 
   function rememberPlanEdits(current) {
     setPlanEditHistory(history => [...history.slice(-24), current]);
@@ -900,17 +4816,24 @@ function PlansView({ form, onBack }) {
   }
 
   function saveCurrentPlan() {
-    const nextIds = Array.from(new Set([...savedPlanIds, selectedPlan.id]));
-    setSavedPlanIds(nextIds);
-    localStorage.setItem("imperio-v2-plan-edits", JSON.stringify(planEdits));
-    localStorage.setItem("imperio-v2-saved-plan-ids", JSON.stringify(nextIds));
+    const nextIds = Array.from(new Set([...(form.savedPlanIds || []), selectedPlan.id]));
+    const nextEdits = { ...form.planEdits };
+    if (planEdits[selectedPlan.id]) nextEdits[selectedPlan.id] = planEdits[selectedPlan.id];
+    else delete nextEdits[selectedPlan.id];
+    setSavedPlanIds(current => Array.from(new Set([...current, selectedPlan.id])));
+    onSavePlans(nextEdits, nextIds);
   }
 
   function saveAllPlans() {
     const nextIds = plans.map(plan => plan.id);
     setSavedPlanIds(nextIds);
-    localStorage.setItem("imperio-v2-plan-edits", JSON.stringify(planEdits));
-    localStorage.setItem("imperio-v2-saved-plan-ids", JSON.stringify(nextIds));
+    onSavePlans(planEdits, nextIds);
+  }
+
+  function goToPlan(direction) {
+    if (!plans.length) return;
+    const nextIndex = (selectedPlanIndex + direction + plans.length) % plans.length;
+    setSelectedPlanId(plans[nextIndex].id);
   }
 
   return (
@@ -922,6 +4845,7 @@ function PlansView({ form, onBack }) {
           <p>Revisa plano por plano antes de generar el PDF. Las perforaciones y guias se pueden mover arrastrando.</p>
         </div>
         <div className="plans-head-actions">
+          <button type="button" className="secondary" onClick={onBrief}>Ficha de trabajo</button>
           <button type="button" className="secondary" onClick={onBack}>Volver a produccion</button>
           <button type="button" onClick={saveAllPlans}>Guardar todo</button>
         </div>
@@ -931,10 +4855,29 @@ function PlansView({ form, onBack }) {
         <div className="material-table-title">
           <div>
             <span className="kicker">Plano seleccionado</span>
+            {selectedPlan.cabinetMount ? <MountingSpacePanel plan={selectedPlan} sizes={mountingSizes} onChange={sizes => {
+              setMountingSizes(sizes);
+              localStorage.setItem("imperio-v2-mounting-sizes", JSON.stringify(sizes));
+            }} /> : null}
+            {selectedPlan.hingeCount && (selectedPlan.length < 41 || selectedPlan.width < 220) ? <p role="status">La hoja no tiene espacio para el patrón de bisagras.</p> : null}
+            {findMountingHoleConflicts([selectedPlan]).length ? <p role="status">Hay perforaciones de montaje superpuestas en este plano.</p> : null}
             <h3>{selectedPlan.number === 0 ? "Plano frontal del mueble" : `Plano ${selectedPlan.number}: ${selectedPlan.title}`}</h3>
           </div>
           <div className="plans-head-actions">
             <button type="button" className="ghost undo-button" disabled={!planEditHistory.length} onClick={undoPlanEdit} aria-label="Volver atras">↶</button>
+            <button type="button" className="secondary plan-arrow-button" onClick={() => goToPlan(-1)} aria-label="Plano anterior">‹</button>
+            <button type="button" className="secondary plan-arrow-button" onClick={() => goToPlan(1)} aria-label="Plano siguiente">›</button>
+            <label className="plan-dimension-mode">
+              Cotas · mi predeterminado
+              <select value={dimensionMode} onChange={event => changeDimensionMode(event.target.value)} title="Se guarda como tu estilo de cotas predeterminado">
+                <option value="chain">Encadenadas</option>
+                <option value="origin">Desde origen</option>
+                <option value="iram">IRAM base</option>
+                <option value="compact">Compacta</option>
+                <option value="table">Tabla</option>
+                <option value="none">Sin cotas de perforacion</option>
+              </select>
+            </label>
             <button type="button" className="secondary" disabled={!planEdits[selectedPlan.id]} onClick={resetPlanEdits}>Reiniciar este plano</button>
             <button type="button" onClick={saveCurrentPlan}>{savedPlanIds.includes(selectedPlan.id) ? "Guardado" : "Guardar plano"}</button>
           </div>
@@ -951,6 +4894,9 @@ function PlansView({ form, onBack }) {
               >
                 <strong>{plan.number === 0 ? "Frontal" : `Plano ${plan.number}`}</strong>
                 <span>{plan.title}</span>
+                {plan.sourceModuleNames?.length ? (
+                  <small className="plan-module-source">Modulo: {plan.sourceModuleNames.join(" · ")}</small>
+                ) : null}
                 <small>{Math.round(plan.length)} x {Math.round(plan.width)} mm · Cant. {plan.quantity}</small>
                 <em>{savedPlanIds.includes(plan.id) ? "Guardado" : "Sin guardar"}</em>
               </button>
@@ -959,7 +4905,7 @@ function PlansView({ form, onBack }) {
 
           <PiecePlanPreview
             plan={selectedPlan}
-            placard={placard}
+            placard={selectedPlan.memberPlacard || placard}
             draggingOperation={draggingOperation}
             setDraggingOperation={setDraggingOperation}
             moveOperation={moveOperation}
@@ -971,11 +4917,31 @@ function PlansView({ form, onBack }) {
             moveDrawingOffset={moveDrawingOffset}
             edgeOffset={planEdits[selectedPlan.id]?.__edgeOffset || { x: 0, y: 0 }}
             moveEdgeOffset={moveEdgeOffset}
+            dimensionMode={dimensionMode}
+            onPrevPlan={() => goToPlan(-1)}
+            onNextPlan={() => goToPlan(1)}
           />
         </div>
       </section>
     </>
   );
+}
+
+function MountingSpacePanel({ plan, sizes, onChange }) {
+  const guide = Boolean(plan.cabinetMount.guideLength);
+  const key = guide ? "guideHeight" : "hingeHeight";
+  const result = checkCabinetMountingSpace(plan, sizes);
+  return <div aria-live="polite">
+    {result.issues.length ? <ul className="editor-notice">{result.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul> : null}
+    {result.missing ? <p>Espacio físico sin verificar: falta la altura del herraje.</p>
+      : !result.issues.length ? <p>Sin interferencias en la comprobación del lateral.</p> : null}
+    <details>
+      <summary>Medida del herraje</summary>
+      <label>{guide ? "Altura total de la guía" : "Altura libre de la bisagra al abrir"} (mm)
+        <input type="number" min="1" step="0.1" value={sizes[key] ?? ""} onChange={event => onChange({ ...sizes, [key]: event.target.value })} />
+      </label>
+    </details>
+  </div>;
 }
 
 function loadPlanStorage(key, fallback) {
@@ -986,7 +4952,99 @@ function loadPlanStorage(key, fallback) {
   }
 }
 
-function PiecePlanPreview({ plan, placard, draggingOperation, setDraggingOperation, moveOperation, addManualOperation, deleteOperation, dimensionOffsets = {}, moveDimensionOffset, drawingOffset = { x: 0, y: 0 }, moveDrawingOffset, edgeOffset = { x: 0, y: 0 }, moveEdgeOffset }) {
+function planDimensionModeStorageKey(session = loadSession()) {
+  const userId = String(session?.email || "usuario-local").trim().toLowerCase();
+  return `${PLAN_DIMENSION_MODE_PREFIX}:${encodeURIComponent(userId)}`;
+}
+
+function loadUserPlanDimensionMode(session = loadSession()) {
+  const stored = localStorage.getItem(planDimensionModeStorageKey(session));
+  return PLAN_DIMENSION_MODES.includes(stored) ? stored : "chain";
+}
+
+function saveUserPlanDimensionMode(session, mode) {
+  const safeMode = PLAN_DIMENSION_MODES.includes(mode) ? mode : "chain";
+  localStorage.setItem(planDimensionModeStorageKey(session), safeMode);
+  return safeMode;
+}
+
+function renderPlanSvgsForExport(plans, placard, planEdits = {}, dimensionMode = "chain") {
+  return plans.map(plan => {
+    const html = renderToStaticMarkup(
+      <PiecePlanPreview
+        plan={plan}
+        placard={plan.memberPlacard || placard}
+        draggingOperation={null}
+        setDraggingOperation={() => {}}
+        moveOperation={() => {}}
+        addManualOperation={() => {}}
+        deleteOperation={() => {}}
+        dimensionOffsets={planEdits[plan.id]?.__dimensionOffsets || {}}
+        moveDimensionOffset={() => {}}
+        drawingOffset={planEdits[plan.id]?.__drawingOffset || { x: 0, y: 0 }}
+        moveDrawingOffset={() => {}}
+        edgeOffset={planEdits[plan.id]?.__edgeOffset || { x: 0, y: 0 }}
+        moveEdgeOffset={() => {}}
+        dimensionMode={PLAN_DIMENSION_MODES.includes(dimensionMode) ? dimensionMode : "chain"}
+        onPrevPlan={() => {}}
+        onNextPlan={() => {}}
+      />
+    );
+    const svg = html.match(/<svg[\s\S]*<\/svg>/)?.[0] || "";
+    if (!svg) throw new Error(`No se pudo preparar el plano "${plan.title}" para el PDF.`);
+    return {
+      planId: plan.id,
+      title: plan.title,
+      number: plan.number,
+      svg: preparePlanSvgForExport(svg)
+    };
+  });
+}
+
+function preparePlanSvgForExport(svg) {
+  const viewBox = svg.match(/viewBox="([^"]+)"/)?.[1] || "0 0 720 940";
+  const [, , width = "720", height = "940"] = viewBox.split(/\s+/);
+  const cleaned = svg
+    .replace(/\sstyle="[^"]*"/, "")
+    .replace(/<circle[^>]*class="operation-hit-area"[^>]*\/>/g, "")
+    .replace(/<circle[^>]*class="operation-hit-area"[^>]*><\/circle>/g, "")
+    .replace(/<svg([^>]*)>/, `<svg$1 xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">`);
+  return cleaned.replace(/<svg([^>]*)>/, `<svg$1><style>${PLAN_EXPORT_SVG_CSS}</style>`);
+}
+
+const PLAN_EXPORT_SVG_CSS = `
+  text{font-family:Arial,sans-serif;fill:#111}
+  .plan-sheet-bg{fill:#fff;stroke:#111;stroke-width:1}
+  .plan-sheet-margin{display:none}
+  .plan-title-block .rotulo-frame,.plan-title-block line{fill:none;stroke:#111;stroke-width:1}
+  .piece-outline,.side-edge-preview rect{fill:none;stroke:#111;stroke-width:2}
+  .manual-notch path{fill:none;stroke:#222;stroke-width:1.6;stroke-dasharray:5 4}
+  .manual-notch text{font-size:11px;font-weight:700}
+  .dimension-line line,.operation-dimensions line,.plan-operation line,.side-edge-preview line{stroke:#666;stroke-width:.9}
+  .dimension-helper,.operation-helper,.plan-helper-line,.edge-helper{stroke:#888;stroke-width:.7}
+  .dimension-arrow{fill:#666;stroke:none}
+  .plan-operation circle,.side-edge-preview circle{fill:#fff;stroke:#111;stroke-width:.85}
+  .operation-hit-area{fill:transparent;stroke:transparent}
+  .front-plan-outline{fill:#fff;stroke:#111;stroke-width:1.4}
+  .front-plan-board-fill,.front-plan-organizer-fill{fill:#d8f1ec;stroke:#111;stroke-width:.9}
+  .front-plan-board,.front-plan-baulera,.front-plan-shelf,.front-plan-drawer-top{stroke:#111;stroke-width:2}
+  .front-plan-drawer{fill:#eadcc0;stroke:#111;stroke-width:1}
+  .front-plan-perchero{stroke:#111;stroke-width:2.4}
+  .front-plan-cell-label,.front-plan-small-label,.front-plan-lateral-label text,.plan-label,.front-marker text,.plan-title-block text{fill:#111}
+  .front-plan-lateral-label line{stroke:#8f8f8f}
+  .plan-title-block .rotulo-head{font-size:9.5px;font-weight:800}
+  .plan-title-block .rotulo-small{font-size:8.5px;font-weight:700}
+  .plan-title-block .rotulo-value{font-size:9px;font-weight:700}
+  .plan-title-block .rotulo-project{font-size:12px;font-weight:800}
+  .operation-table-bg{fill:#fff;stroke:#111;stroke-width:.8}
+  .operation-table-line{stroke:#111;stroke-width:.6}
+  .operation-table-mode text{font-size:7.5px;fill:#111}
+  .operation-table-title,.operation-table-head{font-weight:800}
+  .operation-ref-marker rect{fill:#fff;stroke:#111;stroke-width:.6}
+  .operation-ref-marker text{font-size:7px;font-weight:800;fill:#111}
+`;
+
+function PiecePlanPreview({ plan, placard, draggingOperation, setDraggingOperation, moveOperation, addManualOperation, deleteOperation, dimensionOffsets = {}, moveDimensionOffset, drawingOffset = { x: 0, y: 0 }, moveDrawingOffset, edgeOffset = { x: 0, y: 0 }, moveEdgeOffset, dimensionMode = "chain", onPrevPlan, onNextPlan }) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [panning, setPanning] = useState(null);
@@ -996,28 +5054,32 @@ function PiecePlanPreview({ plan, placard, draggingOperation, setDraggingOperati
   const [newOperation, setNewOperation] = useState({ x: "", y: "", diameter: 5 });
   const isLandscape = plan.sheet.width > plan.sheet.height;
   const viewBox = isLandscape ? { x: 0, y: 0, width: 980, height: 660 } : { x: 0, y: 0, width: 720, height: 940 };
-  const titleBlockHeight = 96;
+  const titleBlockHeight = 126;
+  const titleBlockTop = planTitleBlockTop(viewBox);
   const axes = getPlanAxes(plan);
-  const operationLayout = getOperationLayout(plan);
+  const operationLayout = getOperationLayout(plan, dimensionMode);
+  const sideMargin = dimensionMode === "table" ? 122 : 140;
   const drawing = fitRect(
     axes.xMax,
     axes.yMax,
-    viewBox.width - operationLayout.sideReserve - 140,
+    viewBox.width - operationLayout.sideReserve - sideMargin,
     viewBox.height - titleBlockHeight - operationLayout.topReserve - 145
   );
+  const defaultY = Math.round((viewBox.height - titleBlockHeight - drawing.height) / 2) + operationLayout.topOffset;
   const baseOrigin = {
-    x: Math.round((viewBox.width - drawing.width) / 2),
-    y: Math.round((viewBox.height - titleBlockHeight - drawing.height) / 2) + operationLayout.topOffset
+    x: dimensionMode === "table" ? 74 : Math.round((viewBox.width - drawing.width) / 2),
+    y: plan.kind === "side" ? Math.min(defaultY, titleBlockTop - drawing.height - SIDE_EDGE_CLEARANCE) : defaultY
   };
   const origin = {
     x: baseOrigin.x + Number(drawingOffset.x || 0),
     y: baseOrigin.y + Number(drawingOffset.y || 0)
   };
   const sideFront = plan.kind === "side" ? getSideFrontDirection(plan.title) : "";
-  const verticalDimensionX = plan.kind === "side" && sideFront === "left"
+  const verticalDimensionX = dimensionMode !== "table" && plan.kind === "side" && sideFront === "left"
     ? origin.x + drawing.width + 34
     : origin.x - 34;
   const verticalHelperFromX = verticalDimensionX > origin.x ? origin.x + drawing.width : origin.x;
+  const scrollScale = Math.max(1, zoom);
 
   useEffect(() => {
     setZoom(1);
@@ -1040,10 +5102,10 @@ function PiecePlanPreview({ plan, placard, draggingOperation, setDraggingOperati
   }
 
   function toPlanPoint(svgPoint) {
-    const rawX = ((svgPoint.x - pan.x) / zoom - origin.x) / drawing.scale;
-    const rawY = ((svgPoint.y - pan.y) / zoom - origin.y) / drawing.scale;
-    const planX = isMirroredSidePlan(plan) ? axes.xMax - rawX : rawX;
-    const planY = plan.kind === "side" || plan.kind === "floor-top" ? axes.yMax - rawY : rawY;
+    const rawX = (svgPoint.x - pan.x - origin.x) / drawing.scale;
+    const rawY = (svgPoint.y - pan.y - origin.y) / drawing.scale;
+    const planX = isMirroredSidePlan(plan) || isMirroredDoorPlan(plan) ? axes.xMax - rawX : rawX;
+    const planY = plan.kind === "side" || plan.kind === "floor-top" || plan.kind === "door" ? axes.yMax - rawY : rawY;
     return {
       x: clamp(Math.round(planX), 0, axes.xMax),
       y: clamp(Math.round(planY), 0, axes.yMax)
@@ -1062,8 +5124,8 @@ function PiecePlanPreview({ plan, placard, draggingOperation, setDraggingOperati
 
   function operationToSvg(operation) {
     const point = operationPoint(operation);
-    const visualX = isMirroredSidePlan(plan) ? axes.xMax - point.x : point.x;
-    const visualY = plan.kind === "side" || plan.kind === "floor-top" ? axes.yMax - point.y : point.y;
+    const visualX = isMirroredSidePlan(plan) || isMirroredDoorPlan(plan) ? axes.xMax - point.x : point.x;
+    const visualY = plan.kind === "side" || plan.kind === "floor-top" || plan.kind === "door" ? axes.yMax - point.y : point.y;
     return {
       x: origin.x + visualX * drawing.scale,
       y: origin.y + visualY * drawing.scale
@@ -1075,8 +5137,8 @@ function PiecePlanPreview({ plan, placard, draggingOperation, setDraggingOperati
       const point = toSvgPoint(event);
       const mover = draggingDrawing.target === "edge" ? moveEdgeOffset : moveDrawingOffset;
       mover?.(plan.id, {
-        x: (point.x - draggingDrawing.startX) / zoom,
-        y: (point.y - draggingDrawing.startY) / zoom
+        x: point.x - draggingDrawing.startX,
+        y: point.y - draggingDrawing.startY
       });
       setDraggingDrawing(current => current ? { ...current, startX: point.x, startY: point.y } : current);
       return;
@@ -1084,8 +5146,8 @@ function PiecePlanPreview({ plan, placard, draggingOperation, setDraggingOperati
     if (draggingDimension && draggingDimension.planId === plan.id) {
       const point = toSvgPoint(event);
       const delta = {
-        x: (point.x - draggingDimension.startX) / zoom,
-        y: (point.y - draggingDimension.startY) / zoom
+        x: point.x - draggingDimension.startX,
+        y: point.y - draggingDimension.startY
       };
       moveDimensionOffset?.(plan.id, draggingDimension.dimensionId, delta);
       setDraggingDimension(current => current ? { ...current, startX: point.x, startY: point.y } : current);
@@ -1164,21 +5226,30 @@ function PiecePlanPreview({ plan, placard, draggingOperation, setDraggingOperati
         <button type="button" className="ghost" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>Centrar</button>
       </div>
       <div className="plan-svg-scroll">
+      <button type="button" className="plan-side-arrow plan-side-arrow-left" onClick={onPrevPlan} aria-label="Plano anterior">‹</button>
+      <button type="button" className="plan-side-arrow plan-side-arrow-right" onClick={onNextPlan} aria-label="Plano siguiente">›</button>
       <svg
         viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.width} ${viewBox.height}`}
         className={panning ? "plan-panning" : ""}
+        style={{
+          width: `${Math.round(viewBox.width * scrollScale)}px`,
+          height: `${Math.round(viewBox.height * scrollScale)}px`,
+          maxWidth: "none",
+          maxHeight: "none"
+        }}
         onPointerDown={startPan}
         onPointerMove={onPointerMove}
         onPointerUp={stopDrag}
         onPointerLeave={stopDrag}
       >
-        <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
-          <rect className="plan-sheet-bg" x="12" y="12" width={viewBox.width - 24} height={viewBox.height - 24} />
-          <rect className="plan-sheet-margin" x="28" y="28" width={viewBox.width - 56} height={viewBox.height - 56} />
+        <g transform={`translate(${pan.x} ${pan.y})`}>
+          <rect className="plan-sheet-bg" x="8" y="8" width={viewBox.width - 16} height={viewBox.height - 16} />
           <PlanTitleBlock viewBox={viewBox} plan={plan} />
 
           {plan.kind === "front-plan" ? (
             <FrontPlanDrawing plan={plan} placard={placard} origin={origin} drawing={drawing} />
+          ) : plan.kind === "kitchen-front-plan" ? (
+            <KitchenFrontPlanDrawing plan={plan} origin={origin} drawing={drawing} />
           ) : (
             <>
               <rect
@@ -1195,6 +5266,7 @@ function PiecePlanPreview({ plan, placard, draggingOperation, setDraggingOperati
                   setDraggingDrawing({ planId: plan.id, target: "drawing", startX: point.x, startY: point.y });
                 }}
               />
+              <ManualNotchDrawing plan={plan} origin={origin} drawing={drawing} />
               <EditableDimensionLine
                 id="general-ancho"
                 offsets={dimensionOffsets}
@@ -1256,6 +5328,7 @@ function PiecePlanPreview({ plan, placard, draggingOperation, setDraggingOperati
                   axes={axes}
                   isSidePlan={plan.kind === "side"}
                   selected={selectedOperationId === operation.id}
+                  showDiameterLabel={dimensionMode !== "table"}
                   diameterLabelOffset={dimensionOffsets[`diametro-${operation.id}`] || {}}
                   onDiameterLabelDrag={(event) => {
                     event.preventDefault();
@@ -1283,6 +5356,7 @@ function PiecePlanPreview({ plan, placard, draggingOperation, setDraggingOperati
                 viewBox={viewBox}
                 operationToSvg={operationToSvg}
                 offsets={dimensionOffsets}
+                mode={dimensionMode}
                 onDragStart={(event, dimensionId) => {
                   event.preventDefault();
                   event.stopPropagation();
@@ -1371,6 +5445,24 @@ function PiecePlanPreview({ plan, placard, draggingOperation, setDraggingOperati
   );
 }
 
+function ManualNotchDrawing({ plan, origin, drawing }) {
+  const floorTop = plan.kind === "floor-top";
+  return (plan.manualNotches || []).map((notch, index) => {
+    if (!(notch.width > 0 && notch.width < plan.length && notch.depth > 0 && notch.depth < plan.width)) return null;
+    const left = notch.side === "izquierda";
+    const x = floorTop || !left ? origin.x + drawing.width : origin.x;
+    const y = floorTop && (left !== (plan.floorTopRole === "top")) ? origin.y + drawing.height : origin.y;
+    const dx = (floorTop ? -notch.depth : (left ? notch.width : -notch.width)) * drawing.scale;
+    const dy = (floorTop ? (y === origin.y ? notch.width : -notch.width) : notch.depth) * drawing.scale;
+    return <g className="manual-notch" key={index} pointerEvents="none">
+      <path d={`M ${x + dx} ${y} V ${y + dy} H ${x}`} />
+      <text x={origin.x} y={origin.y + drawing.height + 18 + index * 14}>
+        {notch.name}: corte manual trasero {notch.side}, {notch.width} × {notch.depth} mm
+      </text>
+    </g>;
+  });
+}
+
 function getPlanAxes(plan) {
   if (plan.kind === "side") {
     return {
@@ -1396,7 +5488,14 @@ function getPlanAxes(plan) {
   };
 }
 
-function getOperationLayout(plan) {
+function getOperationLayout(plan, dimensionMode = "chain") {
+  if (dimensionMode === "table") {
+    return {
+      topReserve: 34,
+      sideReserve: 236,
+      topOffset: 34
+    };
+  }
   if (plan.kind === "floor-top") {
     const holes = (plan.operations || []).filter(operation => operation.type === "hole");
     const uniqueDepths = new Set(holes.map(operation => Math.round(Number(operation.x || 0))));
@@ -1418,7 +5517,7 @@ function getOperationLayout(plan) {
   };
 }
 
-function PlanOperation({ operation, point, origin, drawing, axes, isSidePlan, selected, diameterLabelOffset = {}, onDiameterLabelDrag, onSelect, onDragStart }) {
+function PlanOperation({ operation, point, origin, drawing, axes, isSidePlan, selected, showDiameterLabel = true, diameterLabelOffset = {}, onDiameterLabelDrag, onSelect, onDragStart }) {
   if (operation.type === "guide-line") {
     return (
       <g className={selected ? "plan-operation draggable-operation selected" : "plan-operation draggable-operation"} onClick={onSelect} onPointerDown={onDragStart}>
@@ -1429,18 +5528,22 @@ function PlanOperation({ operation, point, origin, drawing, axes, isSidePlan, se
   }
 
   const diameter = Math.max(1, Number(operation.diameter || 5));
-  const visibleRadius = clamp((diameter * drawing.scale) / 2, 1.4, 14);
+  const minRadius = diameter <= 2 ? .75 : diameter <= 5 ? 1.2 : diameter <= 8 ? 1.8 : 2.4;
+  const maxRadius = diameter <= 2 ? 2.2 : diameter <= 5 ? 4.4 : diameter <= 8 ? 6.2 : 11;
+  const visibleRadius = clamp((diameter * drawing.scale) / 2, minRadius, maxRadius);
   const hitRadius = Math.max(12, visibleRadius + 7);
+  const diameterLabelX = point.x + visibleRadius + 24 + Number(diameterLabelOffset.x || 0);
+  const diameterLabelY = point.y - visibleRadius - 16 + Number(diameterLabelOffset.y || 0);
 
   return (
     <g className={selected ? "plan-operation draggable-operation selected" : "plan-operation draggable-operation"} onClick={onSelect} onPointerDown={onDragStart}>
-      <circle className="operation-hit-area" cx={point.x} cy={point.y} r={hitRadius} />
+      <circle className="operation-hit-area" cx={point.x} cy={point.y} r={hitRadius} fill="transparent" stroke="transparent" strokeWidth="0" opacity="0" />
       <circle cx={point.x} cy={point.y} r={visibleRadius} />
-      {operation.hideDiameterLabel ? null : (
+      {operation.hideDiameterLabel || !showDiameterLabel ? null : (
         <text
-          className="draggable-dimension"
-          x={point.x + visibleRadius + 7 + Number(diameterLabelOffset.x || 0)}
-          y={point.y - visibleRadius - 4 + Number(diameterLabelOffset.y || 0)}
+          className="draggable-dimension operation-diameter-label"
+          x={diameterLabelX}
+          y={diameterLabelY}
           onPointerDown={onDiameterLabelDrag}
         >
           Ø{operation.diameter}
@@ -1450,22 +5553,23 @@ function PlanOperation({ operation, point, origin, drawing, axes, isSidePlan, se
   );
 }
 
-function PlanOperationDimensions({ plan, operations, origin, drawing, axes, viewBox, operationToSvg, offsets = {}, onDragStart }) {
+function PlanOperationDimensions({ plan, operations, origin, drawing, axes, viewBox, operationToSvg, offsets = {}, mode = "chain", onDragStart }) {
   const holes = operations
     .filter(operation => operation.type === "hole")
     .map(operation => ({ operation, point: operationToSvg(operation) }));
 
-  if (!holes.length) return null;
+  if (!holes.length || mode === "none") return null;
 
   const floorY = origin.y + drawing.height;
   const rightX = origin.x + drawing.width;
-  const isMirrored = isMirroredSidePlan(plan);
+  const isMirrored = isMirroredSidePlan(plan) || isMirroredDoorPlan(plan);
   const depthOriginX = isMirrored ? rightX : origin.x;
   const isFloorTop = plan.kind === "floor-top";
+  const dimensionHoles = holes;
   const uniqueDepths = [];
   const uniqueHeights = [];
 
-  holes.forEach(item => {
+  dimensionHoles.forEach(item => {
     const x = Math.round(Number(item.operation.x || 0));
     if (!uniqueDepths.some(depth => depth.x === x)) {
       uniqueDepths.push({ ...item, x });
@@ -1478,43 +5582,109 @@ function PlanOperationDimensions({ plan, operations, origin, drawing, axes, view
 
   uniqueDepths.sort((a, b) => a.x - b.x);
   uniqueHeights.sort((a, b) => a.y - b.y);
-  const topRows = Math.max(1, uniqueDepths.length - 1);
-  const topSpacing = Math.min(15, Math.max(8, (origin.y - 94) / topRows));
+
+  if (mode === "table") {
+    return (
+      <PlanOperationTable
+        holes={holes}
+        origin={origin}
+        drawing={drawing}
+        viewBox={viewBox}
+      />
+    );
+  }
+
+  if (mode !== "chain") {
+    const compactDepths = mode === "compact" ? compactDimensionItems(uniqueDepths, "x") : uniqueDepths;
+    const compactHeights = mode === "compact" ? compactDimensionItems(uniqueHeights, "y") : uniqueHeights;
+    const iramSpacing = mode === "iram" ? 24 : 18;
+    const topBase = mode === "iram" ? Math.max(38, origin.y - 70) : Math.max(42, origin.y - 46);
+    const sideBase = mode === "iram" ? rightX + 54 : rightX + 34;
+
+    return (
+      <g className={`operation-dimensions dimension-mode-${mode}`}>
+        {compactDepths.map((item, index) => {
+          const dimensionId = `depth-${mode}-${item.x}`;
+          const offset = offsets[dimensionId] || {};
+          const dimY = topBase - index * iramSpacing + Number(offset.y || 0);
+          const endX = item.point.x;
+          const labelX = depthOriginX + (endX - depthOriginX) / 2 + Number(offset.x || 0);
+          return (
+            <g key={dimensionId}>
+              <line className="operation-helper" x1={depthOriginX} y1={floorY} x2={depthOriginX} y2={dimY} />
+              <line className="operation-helper" x1={endX} y1={item.point.y} x2={endX} y2={dimY} />
+              <ArrowDimension className="operation-dimension" x1={depthOriginX} y1={dimY} x2={endX} y2={dimY} />
+              <text className="draggable-dimension" x={labelX} y={dimY - 4} onPointerDown={event => onDragStart?.(event, dimensionId)}>{Math.round(item.x)}</text>
+            </g>
+          );
+        })}
+        {compactHeights.map((item, index) => {
+          const dimensionId = `height-${mode}-${item.y}`;
+          const offset = offsets[dimensionId] || {};
+          const useRight = mode === "iram" ? true : index % 2 === 0;
+          const sideIndex = mode === "iram" ? index : Math.floor(index / 2);
+          const dimX = (useRight ? Math.min(viewBox.width - 54, sideBase + sideIndex * iramSpacing) : Math.max(54, origin.x - 34 - sideIndex * iramSpacing)) + Number(offset.x || 0);
+          const labelY = floorY + (item.point.y - floorY) / 2 + Number(offset.y || 0);
+          return (
+            <g key={dimensionId}>
+              <line className="operation-helper" x1={origin.x} y1={floorY} x2={dimX} y2={floorY} />
+              <line className="operation-helper" x1={item.point.x} y1={item.point.y} x2={dimX} y2={item.point.y} />
+              <ArrowDimension className="operation-dimension" x1={dimX} y1={floorY} x2={dimX} y2={item.point.y} />
+              <text className="draggable-dimension" x={useRight ? dimX + 5 : dimX - 5} y={labelY} textAnchor={useRight ? "start" : "end"} onPointerDown={event => onDragStart?.(event, dimensionId)}>{Math.round(item.y)}</text>
+            </g>
+          );
+        })}
+      </g>
+    );
+  }
+
+  const chainDepths = [{ x: 0, point: { x: depthOriginX, y: origin.y + drawing.height } }, ...uniqueDepths];
+  const chainHeights = [{ y: 0, point: { x: origin.x, y: floorY } }, ...uniqueHeights];
+  const topRows = Math.max(1, chainDepths.length - 1);
+  const topSpacing = Math.min(18, Math.max(10, (origin.y - 84) / topRows));
 
   return (
     <g className="operation-dimensions">
-      {uniqueDepths.map((item, index) => {
-        const dimensionId = `depth-${item.x}`;
+      {chainDepths.slice(1).map((item, index) => {
+        const previous = chainDepths[index];
+        const segment = Math.max(0, item.x - previous.x);
+        if (segment <= 0) return null;
+        const dimensionId = `depth-chain-${previous.x}-${item.x}`;
         const offset = offsets[dimensionId] || {};
         const baseDimY = isFloorTop
           ? (index % 2 === 0 ? Math.max(44, origin.y - 40 - Math.floor(index / 2) * 18) : Math.min(origin.y + drawing.height + 52, origin.y + drawing.height + 24 + Math.floor(index / 2) * 18))
           : Math.max(44, origin.y - 44 - index * topSpacing);
         const dimY = baseDimY + Number(offset.y || 0);
-        const labelX = depthOriginX + (item.point.x - depthOriginX) / 2 + Number(offset.x || 0);
+        const labelX = previous.point.x + (item.point.x - previous.point.x) / 2 + Number(offset.x || 0);
         return (
-          <g key={`x-${item.x}`}>
+          <g key={`x-${previous.x}-${item.x}`}>
+            <line className="operation-helper" x1={previous.point.x} y1={previous.point.y} x2={previous.point.x} y2={dimY} />
             <line className="operation-helper" x1={item.point.x} y1={item.point.y} x2={item.point.x} y2={dimY} />
-            <line className="operation-dimension" x1={depthOriginX} y1={dimY} x2={item.point.x} y2={dimY} />
-            <text className="draggable-dimension" x={labelX} y={dimY < origin.y ? dimY - 4 : dimY + 12} onPointerDown={event => onDragStart?.(event, dimensionId)}>{item.x}</text>
+            <ArrowDimension className="operation-dimension" x1={previous.point.x} y1={dimY} x2={item.point.x} y2={dimY} />
+            <text className="draggable-dimension" x={labelX} y={dimY < origin.y ? dimY - 4 : dimY + 12} onPointerDown={event => onDragStart?.(event, dimensionId)}>{segment}</text>
           </g>
         );
       })}
 
-      {uniqueHeights.map((item, index) => {
+      {chainHeights.slice(1).map((item, index) => {
+        const previous = chainHeights[index];
+        const segment = Math.max(0, item.y - previous.y);
+        if (segment <= 0) return null;
         const useRight = index % 2 === 0;
         const sideIndex = Math.floor(index / 2);
-        const dimensionId = `height-${item.y}`;
+        const dimensionId = `height-chain-${previous.y}-${item.y}`;
         const offset = offsets[dimensionId] || {};
         const baseDimX = isFloorTop
           ? (useRight ? Math.min(viewBox.width - 62, rightX + 30 + sideIndex * 22) : Math.max(62, origin.x - 30 - sideIndex * 22))
-          : (useRight ? Math.min(viewBox.width - 56, rightX + 24 + sideIndex * 18) : Math.max(56, origin.x - 24 - sideIndex * 18));
+          : (useRight ? Math.min(viewBox.width - 50, rightX + 30 + sideIndex * 22) : Math.max(50, origin.x - 30 - sideIndex * 22));
         const dimX = baseDimX + Number(offset.x || 0);
-        const labelY = item.point.y + (floorY - item.point.y) / 2 + Number(offset.y || 0);
+        const labelY = previous.point.y + (item.point.y - previous.point.y) / 2 + Number(offset.y || 0);
         return (
-          <g key={`y-${item.y}`}>
+          <g key={`y-${previous.y}-${item.y}`}>
+            <line className="operation-helper" x1={previous.point.x} y1={previous.point.y} x2={dimX} y2={previous.point.y} />
             <line className="operation-helper" x1={item.point.x} y1={item.point.y} x2={dimX} y2={item.point.y} />
-            <line className="operation-dimension" x1={dimX} y1={item.point.y} x2={dimX} y2={floorY} />
-            <text className="draggable-dimension" x={useRight ? dimX + 5 : dimX - 5} y={labelY} textAnchor={useRight ? "start" : "end"} onPointerDown={event => onDragStart?.(event, dimensionId)}>{item.y}</text>
+            <ArrowDimension className="operation-dimension" x1={dimX} y1={previous.point.y} x2={dimX} y2={item.point.y} />
+            <text className="draggable-dimension" x={useRight ? dimX + 5 : dimX - 5} y={labelY} textAnchor={useRight ? "start" : "end"} onPointerDown={event => onDragStart?.(event, dimensionId)}>{segment}</text>
           </g>
         );
       })}
@@ -1522,29 +5692,200 @@ function PlanOperationDimensions({ plan, operations, origin, drawing, axes, view
   );
 }
 
+function PlanOperationTable({ holes, origin, drawing, viewBox }) {
+  const rows = holes
+    .map((item, index) => ({
+      ref: `P${index + 1}`,
+      x: Math.round(Number(item.operation.x || 0)),
+      y: Math.round(Number(item.operation.y || 0)),
+      diameter: Math.round(Number(item.operation.diameter || 0)),
+      label: shortPlanLabel(item.operation.label || "Perforacion", 19),
+      point: item.point,
+      operationId: item.operation.id
+    }))
+    .sort((a, b) => a.y - b.y || a.x - b.x)
+    .map((row, index) => ({ ...row, ref: `P${index + 1}` }));
+
+  if (!rows.length) return null;
+
+  const markerRows = layoutOperationMarkers(rows);
+  const tableWidth = 228;
+  const headerHeight = 18;
+  const rowHeight = 13;
+  const safeBottom = viewBox.height - 150;
+  const tableY = Math.max(42, Math.min(origin.y - 18, safeBottom - 120));
+  const maxRowsPerColumn = Math.max(10, Math.floor((safeBottom - tableY - headerHeight - 14) / rowHeight));
+  const columnCount = Math.min(2, Math.max(1, Math.ceil(rows.length / maxRowsPerColumn)));
+  const totalWidth = tableWidth * columnCount;
+  const preferredX = origin.x + drawing.width + 24;
+  const tableX = clamp(Math.min(preferredX, viewBox.width - 30 - totalWidth), 34, Math.max(34, viewBox.width - 30 - tableWidth));
+
+  return (
+    <g className="operation-table-mode">
+      {markerRows.map(row => {
+        return (
+          <g key={`marker-${row.operationId || row.ref}`} className="operation-ref-marker">
+            <rect x={row.marker.x} y={row.marker.y} width={row.marker.width} height={row.marker.height} rx={2} />
+            <text x={row.marker.x + row.marker.width / 2} y={row.marker.y + 9} textAnchor="middle">{row.ref}</text>
+          </g>
+        );
+      })}
+
+      {Array.from({ length: columnCount }).map((_, columnIndex) => {
+        const slice = rows.slice(columnIndex * maxRowsPerColumn, (columnIndex + 1) * maxRowsPerColumn);
+        const x = tableX + columnIndex * tableWidth;
+        const height = headerHeight + 14 + slice.length * rowHeight;
+        return (
+          <g key={`operation-table-${columnIndex}`} transform={`translate(${x} ${tableY})`}>
+            <rect className="operation-table-bg" x="0" y="0" width={tableWidth - 8} height={height} />
+            <text className="operation-table-title" x="6" y="12">{columnIndex === 0 ? "TABLA PERFORACIONES" : "CONT."}</text>
+            <line className="operation-table-line" x1="0" y1={headerHeight} x2={tableWidth - 8} y2={headerHeight} />
+            <text className="operation-table-head" x="6" y={headerHeight + 10}>REF</text>
+            <text className="operation-table-head" x="34" y={headerHeight + 10}>X</text>
+            <text className="operation-table-head" x="66" y={headerHeight + 10}>Y</text>
+            <text className="operation-table-head" x="98" y={headerHeight + 10}>Ø</text>
+            <text className="operation-table-head" x="122" y={headerHeight + 10}>PROCESO</text>
+            {slice.map((row, rowIndex) => {
+              const y = headerHeight + 22 + rowIndex * rowHeight;
+              return (
+                <g key={`${row.ref}-${row.x}-${row.y}-${row.diameter}`}>
+                  <text x="6" y={y}>{row.ref}</text>
+                  <text x="34" y={y}>{row.x}</text>
+                  <text x="66" y={y}>{row.y}</text>
+                  <text x="98" y={y}>{row.diameter}</text>
+                  <text x="122" y={y}>{row.label}</text>
+                </g>
+              );
+            })}
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+function layoutOperationMarkers(rows) {
+  const placed = [];
+  return rows.map(row => {
+    const width = 21;
+    const height = 12;
+    const options = [
+      { x: 6, y: -14 },
+      { x: 28, y: -14 },
+      { x: -25, y: -14 },
+      { x: 6, y: -30 },
+      { x: 28, y: -30 },
+      { x: -25, y: -30 },
+      { x: 50, y: -14 },
+      { x: -47, y: -14 },
+      { x: 50, y: -30 },
+      { x: -47, y: -30 }
+    ];
+    const chosen = options.find(offset => {
+      const rect = { x: row.point.x + offset.x, y: row.point.y + offset.y, width, height };
+      return !placed.some(other => rectanglesOverlap(rect, other));
+    }) || options[0];
+    const marker = { x: row.point.x + chosen.x, y: row.point.y + chosen.y, width, height };
+    placed.push(marker);
+    return { ...row, marker };
+  });
+}
+
+function rectanglesOverlap(a, b) {
+  return a.x < b.x + b.width
+    && a.x + a.width > b.x
+    && a.y < b.y + b.height
+    && a.y + a.height > b.y;
+}
+
+function shortPlanLabel(value, maxLength = 18) {
+  const text = String(value || "").replace(/\s+/g, " ").trim().toUpperCase();
+  if (text.length <= maxLength) return text;
+  return `${text.slice(0, Math.max(1, maxLength - 1))}.`;
+}
+
 function isMirroredSidePlan(plan) {
   const title = String(plan?.title || "").toLowerCase();
   return plan?.kind === "side" && title.includes("izquierdo");
 }
 
+function isMirroredDoorPlan(plan) {
+  const title = String(plan?.title || "").toLowerCase();
+  const swing = plan?.doorSwing || (title.includes("derecha") ? "right" : title.includes("izquierda") ? "left" : "");
+  return plan?.kind === "door" && swing === "left";
+}
+
+function KitchenFrontPlanDrawing({ plan, origin, drawing }) {
+  const wallWidth = Math.max(1, Number(plan.length || 1));
+  const wallHeight = Math.max(1, Number(plan.width || 1));
+  const modules = Array.isArray(plan.modules) ? plan.modules : [];
+  const xScale = drawing.width / wallWidth;
+  const yScale = drawing.height / wallHeight;
+
+  return (
+    <g>
+      <rect className="front-plan-outline" x={origin.x} y={origin.y} width={drawing.width} height={drawing.height} />
+      <DimensionLine x1={origin.x} y1={origin.y - 28} x2={origin.x + drawing.width} y2={origin.y - 28} label={`${Math.round(wallWidth)}`} />
+      <DimensionLine x1={Math.max(38, origin.x - 64)} y1={origin.y} x2={Math.max(38, origin.x - 64)} y2={origin.y + drawing.height} label={`${Math.round(wallHeight)}`} vertical helperFromX={origin.x} />
+      {modules.map(module => {
+        const x = origin.x + Number(module.x || 0) * xScale;
+        const y = origin.y + Number(module.y || 0) * yScale;
+        const width = Math.max(2, Number(module.width || 1) * xScale);
+        const height = Math.max(2, Number(module.height || 1) * yScale);
+        const drawers = [
+          ...Array.from({ length: Math.max(0, Number(module.drawerSmall || 0)) }).map((_, index) => ({ key: `s-${index}`, height: 140 })),
+          ...Array.from({ length: Math.max(0, Number(module.drawerLarge || 0)) }).map((_, index) => ({ key: `l-${index}`, height: 285 }))
+        ];
+        const doorCount = Math.max(0, Number(module.doorCount || 0));
+        const shelfCount = Math.max(0, Number(module.shelves || 0));
+        return (
+          <g key={module.id || module.name}>
+            <rect className="front-plan-board-fill" x={x} y={y} width={width} height={height} />
+            <rect className="front-plan-outline" x={x} y={y} width={width} height={height} />
+            {doorCount && !drawers.length ? Array.from({ length: doorCount }).map((_, index) => (
+              <line key={`door-${index}`} className="front-plan-board" x1={x + (width / doorCount) * index} y1={y} x2={x + (width / doorCount) * index} y2={y + height} />
+            )) : null}
+            {drawers.length ? drawers.reduce((acc, drawer) => {
+              const drawerHeight = Math.max(8, drawer.height * yScale);
+              const top = acc.cursor;
+              acc.items.push(<rect key={drawer.key} className="front-plan-drawer" x={x + 5} y={top} width={Math.max(4, width - 10)} height={drawerHeight} />);
+              acc.cursor += drawerHeight + 2;
+              return acc;
+            }, { cursor: y + 6, items: [] }).items : null}
+            {!drawers.length && shelfCount ? Array.from({ length: shelfCount }).map((_, index) => {
+              const sy = y + (shelfCount === 1 && module.shelfTop != null ? module.shelfTop * yScale : ((index + 1) / (shelfCount + 1)) * height);
+              return <line key={`shelf-${index}`} className="front-plan-shelf" x1={x + 4} y1={sy} x2={x + width - 4} y2={sy} />;
+            }) : null}
+            {module.boardBack ? <text className="front-plan-small-label" x={x + width / 2} y={y + height / 2} textAnchor="middle">Fondo de placa</text> : null}
+            <text className="front-plan-small-label" x={x + 6} y={Math.max(origin.y + 14, y - 6)}>{module.name || module.type}</text>
+            <DimensionLine x1={x} y1={y + height + 20} x2={x + width} y2={y + height + 20} label={`${Math.round(module.width || 0)}`} />
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
 function FrontPlanDrawing({ plan, placard, origin, drawing }) {
   const cells = plan.cells?.length ? plan.cells : placard?.cells || [];
   const totalCellWidth = cells.reduce((sum, cell) => sum + Number(cell.width || 0), 0) || plan.length;
-  const lateralPositions = getFrontLateralPositions(cells, origin, drawing, totalCellWidth);
-  let xCursor = origin.x;
+  const totalLayoutWidth = totalCellWidth + BOARD_THICKNESS * (cells.length + 1);
+  const lateralPositions = getFrontLateralPositions(cells, origin, drawing, totalLayoutWidth);
+  const boardPx = (BOARD_THICKNESS / Math.max(1, totalLayoutWidth)) * drawing.width;
+  let xCursor = origin.x + boardPx;
 
   return (
     <g>
       <rect className="front-plan-outline" x={origin.x} y={origin.y} width={drawing.width} height={drawing.height} />
 
       {cells.map((cell, index) => {
-        const cellWidthPx = (Number(cell.width || 1) / totalCellWidth) * drawing.width;
+        const cellWidthPx = (Number(cell.width || 1) / Math.max(1, totalLayoutWidth)) * drawing.width;
         const cellX = xCursor;
-        xCursor += cellWidthPx;
+        xCursor += cellWidthPx + boardPx;
         const dimensionSide = getCellDimensionSide(index, cells.length);
         return (
           <g key={cell.id || index}>
-            {index > 0 ? <rect className="front-plan-board-fill" x={cellX - 2} y={origin.y} width="4" height={drawing.height} /> : null}
+            {index > 0 ? <rect className="front-plan-board-fill" x={cellX - boardPx} y={origin.y} width={boardPx} height={drawing.height} /> : null}
             <text className="front-plan-cell-label" x={cellX + cellWidthPx / 2} y={origin.y + drawing.height + 44}>Celda {index + 1}</text>
             <DimensionLine x1={cellX} y1={origin.y + drawing.height + 26} x2={cellX + cellWidthPx} y2={origin.y + drawing.height + 26} label={`${Math.round(Number(cell.width || 0))}`} />
             <CellFrontContent cell={cell} cellX={cellX} cellWidth={cellWidthPx} origin={origin} drawing={drawing} plan={plan} cellIndex={index} cellCount={cells.length} dimensionSide={dimensionSide} />
@@ -1552,10 +5893,10 @@ function FrontPlanDrawing({ plan, placard, origin, drawing }) {
         );
       })}
 
-      <rect className="front-plan-board-fill" x={origin.x - 3} y={origin.y} width="6" height={drawing.height} />
-      <rect className="front-plan-board-fill" x={origin.x + drawing.width - 3} y={origin.y} width="6" height={drawing.height} />
-      <rect className="front-plan-board-fill" x={origin.x} y={origin.y - 3} width={drawing.width} height="6" />
-      <rect className="front-plan-board-fill" x={origin.x} y={origin.y + drawing.height - 3} width={drawing.width} height="6" />
+      <rect className="front-plan-board-fill" x={origin.x} y={origin.y} width={boardPx} height={drawing.height} />
+      <rect className="front-plan-board-fill" x={origin.x + drawing.width - boardPx} y={origin.y} width={boardPx} height={drawing.height} />
+      <rect className="front-plan-board-fill" x={origin.x} y={origin.y} width={drawing.width} height={Math.max(2, (BOARD_THICKNESS / Math.max(1, Number(plan.width || 1))) * drawing.height)} />
+      <rect className="front-plan-board-fill" x={origin.x} y={origin.y + drawing.height - Math.max(2, (BOARD_THICKNESS / Math.max(1, Number(plan.width || 1))) * drawing.height)} width={drawing.width} height={Math.max(2, (BOARD_THICKNESS / Math.max(1, Number(plan.width || 1))) * drawing.height)} />
       {lateralPositions.map((x, index) => (
         <g key={`lateral-label-${index}`} className="front-plan-lateral-label">
           <line x1={x} y1={origin.y} x2={x} y2={origin.y + 16} />
@@ -1564,17 +5905,18 @@ function FrontPlanDrawing({ plan, placard, origin, drawing }) {
       ))}
 
       <DimensionLine x1={origin.x} y1={origin.y - 28} x2={origin.x + drawing.width} y2={origin.y - 28} label={`${Math.round(plan.length)}`} />
-      <DimensionLine x1={origin.x - 64} y1={origin.y} x2={origin.x - 64} y2={origin.y + drawing.height} label={`${Math.round(plan.width)}`} vertical helperFromX={origin.x} />
+      <DimensionLine x1={Math.max(38, origin.x - 64)} y1={origin.y} x2={Math.max(38, origin.x - 64)} y2={origin.y + drawing.height} label={`${Math.round(plan.width)}`} vertical helperFromX={origin.x} />
     </g>
   );
 }
 
-function getFrontLateralPositions(cells, origin, drawing, totalCellWidth) {
+function getFrontLateralPositions(cells, origin, drawing, totalLayoutWidth) {
   const positions = [origin.x];
-  let cursor = origin.x;
+  let cursor = origin.x + (BOARD_THICKNESS / Math.max(1, totalLayoutWidth)) * drawing.width;
   cells.forEach(cell => {
-    cursor += (Number(cell.width || 1) / Math.max(1, totalCellWidth)) * drawing.width;
+    cursor += (Number(cell.width || 1) / Math.max(1, totalLayoutWidth)) * drawing.width;
     positions.push(cursor);
+    cursor += (BOARD_THICKNESS / Math.max(1, totalLayoutWidth)) * drawing.width;
   });
   return positions;
 }
@@ -1606,10 +5948,7 @@ function CellFrontContent({ cell, cellX, cellWidth, origin, drawing, plan, cellI
   (cell.percheros || []).forEach(perchero => elements.push({ ...perchero, id: perchero.id, type: "Perchero", y: Number(perchero.y || 0), color: "perchero" }));
 
   const yScale = drawing.height / Math.max(1, plan.width);
-  const sortedLevels = [0, ...elements.flatMap(element => [element.y, element.y2].filter(value => Number.isFinite(value))), plan.width]
-    .filter(value => value >= 0 && value <= plan.width)
-    .sort((a, b) => a - b);
-  const uniqueLevels = [...new Set(sortedLevels.map(value => Math.round(value)))];
+  const uniqueLevels = getFrontPlanDimensionLevels(elements, Number(plan.width || 1));
 
   return (
     <g>
@@ -1624,7 +5963,19 @@ function CellFrontContent({ cell, cellX, cellWidth, origin, drawing, plan, cellI
           const y2 = origin.y + Number(element.y2 || element.y) * yScale;
           const splitRatio = Math.max(.18, Math.min(.82, Number(element.splitRatio || .5)));
           const dividerX = scoped.x + scoped.width * splitRatio;
-          return <rect key={element.id} className="front-plan-organizer-fill" x={dividerX - 2} y={y} width="4" height={Math.max(8, y2 - y)} />;
+          const dividerWidthPx = (BOARD_THICKNESS / Math.max(1, Number(cell.width || 1))) * cellWidth;
+          const leftFace = dividerX - dividerWidthPx / 2;
+          const rightFace = dividerX + dividerWidthPx / 2;
+          const leftMm = Math.max(1, Math.round(Number(element.xWidth || cell.width || 1) * splitRatio - BOARD_THICKNESS / 2));
+          const rightMm = Math.max(1, Math.round(Number(element.xWidth || cell.width || 1) * (1 - splitRatio) - BOARD_THICKNESS / 2));
+          const labelY = Math.min(origin.y + drawing.height - 10, y2 + 18);
+          return (
+            <g key={element.id}>
+              <rect className="front-plan-organizer-fill" x={leftFace} y={y} width={Math.max(2, dividerWidthPx)} height={Math.max(8, y2 - y)} />
+              <DimensionLine x1={scoped.x} y1={labelY} x2={leftFace} y2={labelY} label={`${leftMm}`} />
+              <DimensionLine x1={rightFace} y1={labelY} x2={scoped.x + scoped.width} y2={labelY} label={`${rightMm}`} />
+            </g>
+          );
         }
         if (element.color === "organizer") {
           const y2 = origin.y + Number(element.y2 || element.y) * yScale;
@@ -1686,6 +6037,56 @@ function getFrontElementScope(cell, cellX, cellWidth, element) {
   };
 }
 
+function getFrontPlanDimensionLevels(elements, totalHeight) {
+  const top = BOARD_THICKNESS;
+  const bottom = Math.max(top, Number(totalHeight || 1) - BOARD_THICKNESS);
+  const levels = [top, bottom];
+
+  elements.forEach(element => {
+    const y = Number(element.y || 0);
+    if (!Number.isFinite(y)) return;
+
+    if (element.type === "Cajonera") {
+      levels.push(y);
+      levels.push(Number(element.y2 || y));
+      return;
+    }
+
+    if (["Estante", "Piso baulera", "Botinero", "Extraible", "Techo cajonera", "Piso cajonera"].includes(element.type)) {
+      levels.push(y);
+      levels.push(y + BOARD_THICKNESS);
+      return;
+    }
+
+    if (element.type === "Ordenador") {
+      levels.push(y);
+      levels.push(Number(element.y2 || y));
+      const rows = Math.max(1, Number(element.shelves ?? 1) + 1);
+      const height = Number(element.y2 || y) - y;
+      for (let i = 1; i < rows; i++) {
+        const rowY = y + (height / rows) * i;
+        levels.push(rowY);
+        levels.push(rowY + BOARD_THICKNESS);
+      }
+      return;
+    }
+
+    if (element.type === "Perchero") {
+      levels.push(y);
+    }
+  });
+
+  return normalizeDimensionLevels(levels, top, bottom);
+}
+
+function normalizeDimensionLevels(levels, min, max) {
+  return [...new Set(levels
+    .filter(value => Number.isFinite(value) && value >= min && value <= max)
+    .map(value => Math.round(value))
+    .sort((a, b) => a - b))]
+    .filter((value, index, list) => index === 0 || Math.abs(value - list[index - 1]) > 4);
+}
+
 function getVerticalDimensionX({ dimensionSide, cellX, cellWidth, origin, drawing, cellIndex, cellCount }) {
   const safeLeft = 52;
   const safeRight = 708;
@@ -1698,6 +6099,22 @@ function getVerticalDimensionX({ dimensionSide, cellX, cellWidth, origin, drawin
     return Math.min(safeRight, origin.x + drawing.width + 20 + rightIndex * 24);
   }
   return cellX + cellWidth / 2;
+}
+
+function ArrowDimension({ x1, y1, x2, y2, className }) {
+  const span = Math.hypot(x2 - x1, y2 - y1);
+  const length = Math.min(7, span / 3);
+  const angle = Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI;
+  const points = `0,0 ${length},${length * .28} ${length},${-length * .28}`;
+  return (
+    <>
+      <line className={className} x1={x1} y1={y1} x2={x2} y2={y2} />
+      {span > 0 && <>
+        <polygon className="dimension-arrow" points={points} transform={`translate(${x1} ${y1}) rotate(${angle})`} />
+        <polygon className="dimension-arrow" points={points} transform={`translate(${x2} ${y2}) rotate(${angle + 180})`} />
+      </>}
+    </>
+  );
 }
 
 function DimensionLine({ x1, y1, x2, y2, label, vertical = false, helperFromX = null, labelOffset = {}, labelClassName = "", onLabelPointerDown = null }) {
@@ -1718,7 +6135,7 @@ function DimensionLine({ x1, y1, x2, y2, label, vertical = false, helperFromX = 
           <line className="dimension-helper" x1={x2} y1={y2 - 8} x2={x2} y2={y2 + 8} />
         </>
       )}
-      <line x1={x1} y1={y1} x2={x2} y2={y2} />
+      <ArrowDimension x1={x1} y1={y1} x2={x2} y2={y2} />
       <text
         className={labelClassName}
         x={labelX}
@@ -1734,14 +6151,26 @@ function DimensionLine({ x1, y1, x2, y2, label, vertical = false, helperFromX = 
 
 function EditableDimensionLine({ id, offsets = {}, onDragStart, ...props }) {
   const offset = offsets[id] || {};
+  const xOffset = Number(offset.x || 0);
+  const yOffset = Number(offset.y || 0);
   return (
     <DimensionLine
       {...props}
-      labelOffset={offset}
+      x1={Number(props.x1 || 0) + xOffset}
+      y1={Number(props.y1 || 0) + yOffset}
+      x2={Number(props.x2 || 0) + xOffset}
+      y2={Number(props.y2 || 0) + yOffset}
+      helperFromX={props.helperFromX === null || props.helperFromX === undefined ? props.helperFromX : Number(props.helperFromX || 0) + xOffset}
       labelClassName="draggable-dimension"
       onLabelPointerDown={event => onDragStart?.(event, id)}
     />
   );
+}
+
+function compactDimensionItems(items, axis) {
+  if (items.length <= 2) return items;
+  const key = axis === "x" ? "x" : "y";
+  return [items[0], items[items.length - 1]].filter((item, index, list) => index === 0 || item[key] !== list[0][key]);
 }
 
 function FrontMarker({ plan, origin, drawing }) {
@@ -1755,7 +6184,6 @@ function FrontMarker({ plan, origin, drawing }) {
     return (
       <g className="front-marker">
         <path d={path} />
-        <text x={side === "left" ? x - 46 : x + 8} y={y + 4}>Frente</text>
       </g>
     );
   }
@@ -1765,7 +6193,6 @@ function FrontMarker({ plan, origin, drawing }) {
     return (
       <g className="front-marker">
         <path d={`M ${x} ${y} L ${x + 14} ${y - 10} L ${x + 14} ${y + 10} Z`} />
-        <text x={x - 46} y={y + 4}>Frente</text>
       </g>
     );
   }
@@ -1775,7 +6202,19 @@ function FrontMarker({ plan, origin, drawing }) {
     return (
       <g className="front-marker">
         <path d={`M ${x} ${y} L ${x - 14} ${y - 10} L ${x - 14} ${y + 10} Z`} />
-        <text x={x + 8} y={y + 4}>Frente</text>
+      </g>
+    );
+  }
+  if (plan.kind === "door") {
+    const swing = plan.doorSwing || (String(plan.title || "").toLowerCase().includes("derecha") ? "right" : "left");
+    const x = swing === "right" ? origin.x + drawing.width + 18 : origin.x - 18;
+    const y = origin.y + drawing.height / 2;
+    const path = swing === "right"
+      ? `M ${x} ${y} L ${x - 14} ${y - 10} L ${x - 14} ${y + 10} Z`
+      : `M ${x} ${y} L ${x + 14} ${y - 10} L ${x + 14} ${y + 10} Z`;
+    return (
+      <g className="front-marker">
+        <path d={path} />
       </g>
     );
   }
@@ -1785,15 +6224,20 @@ function FrontMarker({ plan, origin, drawing }) {
   return (
     <g className="front-marker">
       <path d={`M ${x - 10} ${y} L ${x + 10} ${y} L ${x} ${y - 14} Z`} />
-      <text x={x + 16} y={y - 2}>Frente</text>
     </g>
   );
 }
 
+const SIDE_EDGE_GAP = 34;
+const SIDE_EDGE_HEIGHT = 12;
+const SIDE_EDGE_LABEL_GAP = 20;
+const SIDE_EDGE_LABEL_ROW = 13;
+const SIDE_EDGE_CLEARANCE = SIDE_EDGE_GAP + SIDE_EDGE_HEIGHT + SIDE_EDGE_LABEL_GAP + SIDE_EDGE_LABEL_ROW + 12;
+
 function SideEdgePreview({ plan, origin, drawing, axes, offset = {}, onDragStart }) {
-  const y = origin.y + drawing.height + 34 + Number(offset.y || 0);
+  const y = origin.y + drawing.height + SIDE_EDGE_GAP + Number(offset.y || 0);
   const xOffset = Number(offset.x || 0);
-  const h = 12;
+  const h = SIDE_EDGE_HEIGHT;
   const scale = drawing.width / Math.max(1, axes.xMax);
   const frontSide = getSideFrontDirection(plan.title);
   const holeXs = [
@@ -1813,7 +6257,7 @@ function SideEdgePreview({ plan, origin, drawing, axes, offset = {}, onDragStart
       <rect x={origin.x + xOffset} y={y} width={drawing.width} height={h} />
       {holeXs.map(hole => {
         const cx = visualX(hole.x);
-        const labelY = y + h + 20 + hole.row * 13;
+        const labelY = y + h + SIDE_EDGE_LABEL_GAP + hole.row * SIDE_EDGE_LABEL_ROW;
         return (
           <g key={hole.key}>
             <circle cx={cx} cy={y + h / 2} r={Math.max(2, hole.d * .28)} />
@@ -1833,31 +6277,89 @@ function getSideFrontDirection(title) {
   return "right";
 }
 
+function planTitleBlockTop(viewBox) {
+  return viewBox.height - 136;
+}
+
 function PlanTitleBlock({ viewBox, plan }) {
-  const x = 48;
-  const y = viewBox.height - 110;
-  const width = viewBox.width - 96;
-  const height = 62;
-  const c1 = x + 107;
-  const c2 = x + Math.round(width * .48);
-  const c3 = x + Math.round(width * .74);
+  const x = 28;
+  const y = planTitleBlockTop(viewBox);
+  const width = viewBox.width - 56;
+  const height = 108;
+  const colA = 76;
+  const colB = 82;
+  const colG = 206;
+  const c1 = x + colA;
+  const c2 = c1 + colB;
+  const c3 = x + width - colG;
+  const r1 = y + 20;
+  const r2 = y + 39;
+  const r3 = y + 62;
+  const r4 = y + 85;
+  const bottom = y + height;
+  const today = formatPlanDate().toUpperCase();
+  const drawingUser = currentUserNameFromSession().toUpperCase();
+  const approvalDate = String(plan?.approvalDate || "").toUpperCase();
+  const approvalUser = String(plan?.approvalUser || "").toUpperCase();
+  const scaleText = String(plan?.scale || "1:3").toUpperCase();
+  const projectName = String(plan?.project || "Mueble").toUpperCase();
+  const planName = String(plan?.title || "-").toUpperCase();
+  const projectNumber = plan?.projectNumber ? formatProjectNumber(plan.projectNumber) : "-";
+  const planNumber = String(plan?.number || 1);
+  const format = plan?.sheet?.width > plan?.sheet?.height ? "A4 horizontal" : "A4 vertical";
+  const logoHref = typeof window !== "undefined" && window.IMPERIO_LOGO_PDF_BASE64
+    ? `data:image/jpeg;base64,${window.IMPERIO_LOGO_PDF_BASE64}`
+    : "/assets/sin-fondo.png";
   return (
     <g className="plan-title-block">
-      <rect x={x} y={y} width={width} height={height} />
-      <line x1={x} y1={y + 21} x2={x + width} y2={y + 21} />
-      <line x1={c1} y1={y} x2={c1} y2={y + height} />
-      <line x1={c2} y1={y} x2={c2} y2={y + height} />
+      <path className="rotulo-frame" d={`M ${x} ${bottom} V ${y} H ${x + width} V ${bottom}`} />
+      <line x1={x} y1={r1} x2={c3} y2={r1} />
+      <line x1={x} y1={r2} x2={c3} y2={r2} />
+      <line x1={x} y1={r3} x2={x + width} y2={r3} />
+      <line x1={c2} y1={r4} x2={x + width} y2={r4} />
+      <line x1={c1} y1={y} x2={c1} y2={bottom} />
+      <line x1={c2} y1={y} x2={c2} y2={bottom} />
       <line x1={c3} y1={y} x2={c3} y2={y + height} />
-      <text x={x + 10} y={y + 15}>Fecha</text>
-      <text x={c1 + 10} y={y + 15}>Nombre: Almada Julian</text>
-      <text x={c2 + 10} y={y + 15}>Proyecto: {plan?.project || "Mueble"}</text>
-      <text x={c3 + 10} y={y + 15}>Imperio Muebles</text>
-      <text x={x + 10} y={y + 39}>Plano: {plan?.title || "-"}</text>
-      <text x={c2 + 10} y={y + 39}>Color: {plan?.color || "-"}</text>
-      <text x={c3 + 10} y={y + 39}>Cant.: {plan?.quantity || 1}</text>
-      <text x={c3 + 10} y={y + 55}>Esp.: {plan?.thickness || BOARD_THICKNESS} · Unidad: mm</text>
+      <text className="rotulo-head" x={c1 + colB / 2} y={centerTextY(y, r1)} textAnchor="middle">FECHA</text>
+      <text className="rotulo-head" x={c2 + (c3 - c2) / 2} y={centerTextY(y, r1)} textAnchor="middle">NOMBRE</text>
+      <text className="rotulo-small" x={x + 8} y={centerTextY(r1, r2)}>Dibujado</text>
+      <text className="rotulo-small" x={x + 8} y={centerTextY(r2, r3)}>Comprob.</text>
+      <text className="rotulo-small" x={x + 8} y={centerTextY(r3, bottom)}>Esc. {scaleText}</text>
+      <text className="rotulo-value" x={c1 + colB / 2} y={centerTextY(r1, r2)} textAnchor="middle">{today}</text>
+      <text className="rotulo-value" x={c2 + (c3 - c2) / 2} y={centerTextY(r1, r2)} textAnchor="middle">{drawingUser}</text>
+      <text className="rotulo-value" x={c1 + colB / 2} y={centerTextY(r2, r3)} textAnchor="middle">{approvalDate}</text>
+      <text className="rotulo-value" x={c2 + (c3 - c2) / 2} y={centerTextY(r2, r3)} textAnchor="middle">{approvalUser}</text>
+      <text className="rotulo-project" x={c2 + (c3 - c2) / 2} y={centerTextY(r3, r4)} textAnchor="middle">{projectName}</text>
+      <text className="rotulo-project" x={c2 + (c3 - c2) / 2} y={centerTextY(r4, bottom)} textAnchor="middle">{planName}</text>
+      <text className="rotulo-small" x={x + width - 10} y={centerTextY(y, r1)} textAnchor="end">{format}</text>
+      <image href={logoHref} x={c3 + 28} y={r1 + 4} width={colG - 56} height={Math.max(18, r3 - r1 - 8)} preserveAspectRatio="xMidYMid meet" />
+      <text className="rotulo-value" x={c3 + colG / 2} y={centerTextY(r3, r4)} textAnchor="middle">PROYECTO NA: {projectNumber}</text>
+      <text className="rotulo-value" x={c3 + colG / 2} y={centerTextY(r4, bottom)} textAnchor="middle">PLANO NA: {planNumber}</text>
     </g>
   );
+}
+
+function centerTextY(y1, y2) {
+  return y1 + (y2 - y1) / 2 + 3.6;
+}
+
+function currentUserNameFromSession() {
+  try {
+    const session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+    const name = [session?.firstName, session?.lastName].filter(Boolean).join(" ").trim();
+    return name || session?.email || "Almada Julian";
+  } catch {
+    return "Almada Julian";
+  }
+}
+
+function formatPlanDate() {
+  const now = new Date();
+  return `${String(now.getDate()).padStart(2, "0")}/${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getFullYear()).slice(-2)}`;
+}
+
+function formatProjectNumber(value) {
+  return String(value || "0").replace(/\D/g, "").padStart(4, "0").slice(-4);
 }
 
 function fitRect(length, width, maxW, maxH) {
@@ -1900,11 +6402,27 @@ function PlanReferenceSketch() {
   );
 }
 
+function PriceUploadPanel({ catalog, priceStatus, loadPriceFile }) {
+  return (
+    <div className="price-upload-panel price-upload-panel-prominent">
+      <div>
+        <strong>Lista de precios</strong>
+        <p>{catalog.length ? `Lista disponible: ${catalog.length} productos.` : "Carga el Excel de precios para calcular importes."} {priceStatus}</p>
+      </div>
+      <label className="file-button">
+        Cargar lista de precios
+        <input type="file" accept=".xlsx" onChange={loadPriceFile} />
+      </label>
+    </div>
+  );
+}
+
 function BudgetSection({
   materials,
   optimization,
   catalog,
   priceMap,
+  priceFavorites,
   updatePriceMap,
   budget,
   loadPriceFile,
@@ -1923,17 +6441,6 @@ function BudgetSection({
           <span className="kicker">Presupuesto</span>
           <h3>Lista de precios y totales</h3>
         </div>
-      </div>
-
-      <div className="price-upload-panel">
-        <div>
-          <strong>Lista de precios</strong>
-          <p>{catalog.length ? `Lista disponible: ${catalog.length} productos.` : "Carga el Excel de precios para calcular importes."} {priceStatus}</p>
-        </div>
-        <label className="file-button">
-          Cargar lista de precios
-          <input type="file" accept=".xlsx" onChange={loadPriceFile} />
-        </label>
       </div>
 
       <div className="budget-controls">
@@ -1963,6 +6470,7 @@ function BudgetSection({
             row={row}
             catalog={catalog}
             priceMap={priceMap}
+            priceFavorites={priceFavorites}
             updatePriceMap={updatePriceMap}
           />
         ))}
@@ -1971,11 +6479,15 @@ function BudgetSection({
   );
 }
 
-function PriceRow({ row, catalog, priceMap, updatePriceMap }) {
+function PriceRow({ row, catalog, priceMap, priceFavorites, updatePriceMap }) {
   const [query, setQuery] = useState("");
   const key = materialKey(row.item);
-  const selected = findProductForMaterial(row.item, catalog, priceMap);
-  const results = searchCatalog(catalog, query).slice(0, 8);
+  const selected = findProductForMaterial(row.item, catalog, priceMap, priceFavorites);
+  const results = searchCatalog(catalog, query);
+  const selectedCode = priceMap[key] || selected?.codigo || "";
+  const visibleProducts = selected && !results.some(product => product.codigo === selected.codigo)
+    ? [selected, ...results]
+    : results;
 
   return (
     <div className="price-row">
@@ -1984,22 +6496,25 @@ function PriceRow({ row, catalog, priceMap, updatePriceMap }) {
         <small>{formatMeasure(row.item.length)} x {formatMeasure(row.item.width)} - {row.item.color}</small>
       </span>
       <span className="price-picker">
+        <small>{selected ? `Elegido: ${selected.codigo} - ${selected.descripcion}` : "Sin producto elegido"}</small>
         <input
           value={query}
-          placeholder={selected ? `${selected.codigo} - ${selected.descripcion}` : "Buscar producto..."}
+          placeholder="Buscar dentro de la lista..."
           onChange={event => setQuery(event.target.value)}
         />
-        {query ? (
-          <div className="price-results">
-            {results.length ? results.map(product => (
-              <button type="button" key={product.codigo} onClick={() => { updatePriceMap(key, product.codigo); setQuery(""); }}>
-                <strong>{product.codigo}</strong>
-                <span>{product.descripcion}</span>
-                <small>{formatCurrency(product.precio)}</small>
-              </button>
-            )) : <em>No hay resultados.</em>}
-          </div>
-        ) : null}
+        <select
+          value={selectedCode}
+          onChange={event => updatePriceMap(key, event.target.value)}
+          disabled={!catalog.length}
+        >
+          <option value="">{catalog.length ? "Seleccionar producto..." : "Cargá una lista de precios"}</option>
+          {visibleProducts.map(product => (
+            <option key={product.codigo} value={product.codigo}>
+              {product.codigo} - {product.descripcion} - {formatCurrency(product.precio)}
+            </option>
+          ))}
+        </select>
+        {catalog.length ? <em>{visibleProducts.length} productos disponibles{query ? " con ese filtro" : ""}.</em> : null}
       </span>
       <span>{formatNeededQuantity(row)}</span>
       <strong>{formatCurrency(row.subtotal)}</strong>
@@ -2015,44 +6530,48 @@ function formatNeededQuantity(row) {
   return row.detail ? `${neededText} / comprar ${row.detail}` : neededText;
 }
 
-function OptimizationSection({ optimization, settings, setSettings }) {
+function OptimizationSection({ optimization, settings, defaults = {}, setSettings }) {
   return (
-    <section className="optimization-grid">
-      <OrientationPanel optimization={optimization} settings={settings} setSettings={setSettings} />
-      <OptimizationGroup title="Optimizacion placas 18mm" data={optimization.pieces} />
-      <OptimizationGroup title="Optimizacion fondos 3mm" data={optimization.backs} />
-      <section className="card next-step-card">
-        <span className="kicker">Siguiente paso</span>
-        <h3>Lista de precios y presupuesto</h3>
-        <p>Despues de validar esta optimizacion, conectamos la carga de lista de precios y la seleccion de productos como en la version anterior.</p>
+    <details className="card optimization-master-detail" open>
+      <summary className="material-table-title">
+        <h3>Optimizacion de placas</h3>
+        <span>{optimization.pieces.totalBoards + optimization.backs.totalBoards} placas totales</span>
+      </summary>
+      <section className="optimization-grid">
+        <OrientationPanel optimization={optimization} settings={settings} defaults={defaults} setSettings={setSettings} />
+        <OptimizationGroup title="Optimizacion placas 18mm" data={optimization.pieces} />
+        <OptimizationGroup title="Optimizacion fondos 3mm" data={optimization.backs} />
       </section>
-    </section>
+    </details>
   );
 }
 
-function OrientationPanel({ optimization, settings, setSettings }) {
+function OrientationPanel({ optimization, settings, defaults = {}, setSettings }) {
   const colors = [...new Set([
     ...optimization.pieces.groups.map(group => group.color),
     ...optimization.backs.groups.map(group => group.color)
   ])];
+  const fromLibrary = colors.filter(color => defaults[color] && !settings[color]).length;
 
   return (
     <section className="card orientation-panel">
       <div>
         <span className="kicker">Vetas y rotacion</span>
         <h3>Orientacion de corte por material</h3>
-        <p>Blanco y fondos pueden rotarse por defecto. En colores con veta conviene elegir orientacion para no cortar piezas cruzadas.</p>
+        <p>La biblioteca manda por defecto: sin veta puede rotar, con veta no rota. Si cambias algo aca, queda manual para esta produccion.</p>
+        <small className="orientation-summary">{fromLibrary} material(es) tomando regla desde biblioteca.</small>
       </div>
       <div className="orientation-grid">
         {colors.map(color => (
           <label key={color}>
             {color}
-            <select value={settings[color] || defaultOrientationForColor(color)} onChange={event => setSettings({ ...settings, [color]: event.target.value })}>
+            <select value={settings[color] || defaults[color] || defaultOrientationForColor(color)} onChange={event => setSettings({ ...settings, [color]: event.target.value })}>
               <option value="free">Puede rotar</option>
               <option value="preserve">No rotar</option>
               <option value="grain-horizontal">Veta a lo largo</option>
               <option value="grain-vertical">Veta a lo ancho</option>
             </select>
+            <small>{orientationSourceLabel(color, settings, defaults)}</small>
           </label>
         ))}
       </div>
@@ -2146,13 +6665,23 @@ function orientationLabel(value) {
   if (value === "grain-vertical") return "veta a lo ancho";
   return "sin rotar";
 }
+
+function orientationSourceLabel(color, settings = {}, defaults = {}) {
+  const value = settings[color] || defaults[color] || defaultOrientationForColor(color);
+  const label = orientationLabel(value);
+  if (settings[color]) return `Manual: ${label}`;
+  if (defaults[color] === "free") return "Biblioteca: sin veta, puede rotar";
+  if (defaults[color] === "preserve") return "Biblioteca: con veta, no rotar";
+  return `Automatico: ${label}`;
+}
+
 function MaterialTable({ title, items, compact = false }) {
   return (
-    <section className="card material-table-card">
-      <div className="material-table-title">
+    <details className="card material-table-card material-table-detail" open>
+      <summary className="material-table-title">
         <h3>{title}</h3>
         <span>{items.length} items</span>
-      </div>
+      </summary>
       <div className="material-table">
         <div className="material-row material-head">
           <span>Item</span>
@@ -2173,7 +6702,7 @@ function MaterialTable({ title, items, compact = false }) {
           <div className="material-empty">Sin items para esta seccion.</div>
         )}
       </div>
-    </section>
+    </details>
   );
 }
 
@@ -2205,7 +6734,8 @@ function formatCurrency(value) {
   }).format(Number(value || 0));
 }
 
-function PlacardEditor({ form, save, onUndo, canUndo }) {
+function PlacardEditor({ form, save, onUndo, canUndo, onBrief, onNext }) {
+  const [surveyCanvas, setSurveyCanvas] = useState(null);
   const [dragging, setDragging] = useState(null);
   const [selectedSpace, setSelectedSpace] = useState(null);
   const [renderRotation, setRenderRotation] = useState({ x: -14, y: -30 });
@@ -2909,7 +7439,11 @@ function selectPiece(id, append = false) {
           <h2>Editor Placard</h2>
           <p>Selecciona una celda, agrega piezas y movelas desde el plano o desde los campos de medida.</p>
         </div>
-        <button type="button" className="editor-undo-button" disabled={!canUndo} onClick={onUndo} title="Paso atrás">↶</button>
+        <div className="page-head-actions">
+          <button type="button" className="secondary" onClick={onBrief}>Ficha de trabajo</button>
+          <button type="button" onClick={onNext}>Continuar a produccion</button>
+          <button type="button" className="editor-undo-button" disabled={!canUndo} onClick={onUndo} title="Paso atrás">↶</button>
+        </div>
       </div>
 
       <section className="placard-editor-shell">
@@ -2941,6 +7475,7 @@ function selectPiece(id, append = false) {
         <div className="placard-stage card">
           <div
             className="placard-canvas"
+            ref={setSurveyCanvas}
             style={{ aspectRatio: `${Math.max(1, placard.width)} / ${Math.max(1, altoUtil)}` }}
             onPointerMove={moveDraggedPiece}
             onPointerUp={stopDrag}
@@ -2980,6 +7515,16 @@ function selectPiece(id, append = false) {
           </div>
         </div>
 
+        <FurnitureSurveyPreview form={form} furniture={mueble} bottomOffset={banquinaMm} overlayTarget={surveyCanvas}
+          onMoveDivider={(index, delta) => updatePlacard({ cells: placard.cells.map((cell, i) =>
+            i === index ? scaleCellToWidth(cell, Number(cell.width) + delta)
+              : i === index + 1 ? scaleCellToWidth(cell, Number(cell.width) - delta) : cell
+          ) })}
+          onMovePiece={(cellId, collection, pieceId, y) => updateNestedPiece(cellId, collection, pieceId, { y })}
+          mountingForm={{ ...form, placard, wardrobePlacements: [] }}
+          onSaveNotches={manualNotches => save({ ...form, manualNotches })} />
+        <RoomModelPreview placard={placard} placements={form.wardrobePlacements} surveyForm={form}
+          onPlacementsChange={wardrobePlacements => save({ ...form, wardrobePlacements })} />
         <PlacardRender3D
           placard={mueble}
           rotation={renderRotation}
@@ -3012,7 +7557,11 @@ function selectPiece(id, append = false) {
           {selected?.kind === "drawerFront" ? <button type="button" className="tool-icon-button" onClick={() => moveSelectedDrawerFront(1)}>↓</button> : null}
           <button type="button" className="tool-icon-button danger" disabled={!selected} onClick={removeSelected} title="Eliminar">×</button>
         </aside>
+        <DoorPreviewCard placard={mueble} />
       </section>
+      <div className="bottom-actions editor-flow-actions">
+        <button type="button" onClick={onNext}>Continuar a produccion</button>
+      </div>
     </>
   );
 }
@@ -3031,6 +7580,68 @@ function normalizePlacard(placard, furniture) {
     cells: normalizePlacardCellWidths(placard?.cells?.length ? placard.cells : DEFAULT_FORM.placard.cells, normalizedPlacard)
       .map(cell => normalizePlacardCell(cell, normalizedPlacard))
   };
+}
+
+function DoorPreviewCard({ placard }) {
+  if (!placard || placard.doors === "sin") return null;
+  const cells = placard.cells || [];
+  const totalCellWidth = cells.reduce((sum, cell) => sum + Number(cell.width || 0), 0) || 1;
+  const doors = placard.doors === "corredizas"
+    ? Array.from({ length: Math.max(1, Number(placard.doorCount || recommendSlidingDoors(placard.width))) }).map((_, index, list) => ({
+      key: `corrediza-${index}`,
+      left: (index / list.length) * 100,
+      width: 100 / list.length,
+      label: index + 1,
+      className: "sliding-door"
+    }))
+    : cells.flatMap((cell, cellIndex) => {
+      const cellStart = cells.slice(0, cellIndex).reduce((sum, item) => sum + Number(item.width || 0), 0);
+      const cellLeft = (cellStart / totalCellWidth) * 100;
+      const cellWidthPercent = (Number(cell.width || 0) / totalCellWidth) * 100;
+      const count = Number(cell.width || 0) > 563 ? 2 : 1;
+      return Array.from({ length: count }).map((_, doorIndex) => ({
+        key: `batiente-${cell.id}-${doorIndex}`,
+        left: cellLeft + (cellWidthPercent / count) * doorIndex,
+        width: cellWidthPercent / count,
+        label: count === 2 ? `${cellIndex + 1}.${doorIndex + 1}` : `${cellIndex + 1}`,
+        className: "swing-door"
+      }));
+    });
+  const cellBoundaries = [];
+  let cursor = 0;
+  cells.forEach((cell, index) => {
+    if (index > 0) cellBoundaries.push((cursor / totalCellWidth) * 100);
+    cursor += Number(cell.width || 0);
+  });
+
+  return (
+    <aside className="door-preview-card card" aria-label="Vista de puertas">
+      <strong>Vista con puertas</strong>
+      <div className="door-preview-box">
+        {doors.map(door => (
+          <span key={door.key} className={door.className} style={{ left: `${door.left}%`, width: `${door.width}%` }}>
+            {door.label}
+          </span>
+        ))}
+        {cellBoundaries.map((left, index) => <i key={`cell-${index}`} style={{ left: `${left}%` }} />)}
+        {(cells || []).map((cell, index) => {
+          const shelf = (cell.shelves || []).find(item => item.role === "baulera");
+          if (!shelf) return null;
+          const xStart = cells.slice(0, index).reduce((sum, item) => sum + Number(item.width || 0), 0);
+          return (
+            <b
+              key={`baulera-${cell.id}`}
+              style={{
+                left: `${(xStart / totalCellWidth) * 100}%`,
+                width: `${(Number(cell.width || 0) / totalCellWidth) * 100}%`,
+                top: `${cellTopPercent(placard, shelf.y)}%`
+              }}
+            />
+          );
+        })}
+      </div>
+    </aside>
+  );
 }
 
 function usablePlacardWidth(placard, count = placard?.cells?.length || 1) {
@@ -3137,7 +7748,7 @@ function makeOrganizer(cell, yTop, yBottom, options = {}) {
 }
 
 function notifyNoSpace(item) {
-  window.alert(`No se puede agregar ${item}: no hay espacio suficiente en esa celda sin superponer piezas.`);
+  showAppNotice(`No se puede agregar ${item}: no hay espacio suficiente en esa celda sin superponer piezas.`, "Espacio insuficiente");
 }
 
 function pieceFootprint(kind) {
@@ -3492,8 +8103,12 @@ function getCellHorizontalBands(cell, placard, ajusteMm, banquinaMm) {
   const xStart = Number(divider.xStart || 0);
   const xWidth = Number(divider.xWidth || cellWidth);
   const ratio = Math.max(.18, Math.min(.82, Number(divider.splitRatio || .5)));
-  const leftWidth = xWidth * ratio;
-  const rightWidth = xWidth - leftWidth;
+  const dividerCenter = xStart + xWidth * ratio;
+  const dividerLeftFace = Math.max(xStart, dividerCenter - BOARD_THICKNESS / 2);
+  const dividerRightFace = Math.min(xStart + xWidth, dividerCenter + BOARD_THICKNESS / 2);
+  const leftWidth = Math.max(1, dividerLeftFace - xStart);
+  const rightStart = dividerRightFace;
+  const rightWidth = Math.max(1, xStart + xWidth - rightStart);
   const parentSpace = {
     xStart,
     xWidth,
@@ -3518,9 +8133,9 @@ function getCellHorizontalBands(cell, placard, ajusteMm, banquinaMm) {
       key: `${divider.id}-right`,
       yTop: dividerTop,
       yBottom: dividerBottom,
-      xStart: xStart + leftWidth,
+      xStart: rightStart,
       xWidth: rightWidth,
-      leftPercent: ((xStart + leftWidth) / cellWidth) * 100,
+      leftPercent: (rightStart / cellWidth) * 100,
       widthPercent: (rightWidth / cellWidth) * 100,
       parentSpace
     }
@@ -3545,9 +8160,11 @@ function pieceOverlapsHorizontalSpace(piece, space, cell) {
 function getCellDimensionPoints(cell, placard, ajusteMm, banquinaMm, horizontalSpace = null, bounds = null) {
   const top = Number(bounds?.top ?? ajusteMm ?? 0);
   const bottom = Number(bounds?.bottom ?? (Number(placard.height || 2200) - Number(banquinaMm || 0)));
+  const clearTop = Math.min(bottom, top + BOARD_THICKNESS);
+  const clearBottom = Math.max(clearTop, bottom - BOARD_THICKNESS);
   const points = [
-    { key: "techo", y: top, label: "techo" },
-    { key: "piso", y: bottom, label: "piso" }
+    { key: "techo-cara-inferior", y: clearTop, label: "techo" },
+    { key: "piso-cara-superior", y: clearBottom, label: "piso" }
   ];
   cell.shelves
     .filter(piece => pieceOverlapsHorizontalSpace(piece, horizontalSpace, cell))
@@ -3562,10 +8179,18 @@ function getCellDimensionPoints(cell, placard, ajusteMm, banquinaMm, horizontalS
     .forEach(piece => points.push({ key: piece.id, y: Number(piece.y || 0), label: "perchero" }));
   cell.shoeShelves
     .filter(piece => pieceOverlapsHorizontalSpace(piece, horizontalSpace, cell))
-    .forEach(piece => points.push({ key: piece.id, y: Number(piece.y || 0), label: "botinero" }));
+    .forEach(piece => {
+      const y = Number(piece.y || 0);
+      points.push({ key: `${piece.id}-top`, y, label: "botinero" });
+      points.push({ key: `${piece.id}-bottom`, y: y + BOARD_THICKNESS, label: "botinero" });
+    });
   cell.pulloutShelves
     .filter(piece => pieceOverlapsHorizontalSpace(piece, horizontalSpace, cell))
-    .forEach(piece => points.push({ key: piece.id, y: Number(piece.y || 0), label: "extraible" }));
+    .forEach(piece => {
+      const y = Number(piece.y || 0);
+      points.push({ key: `${piece.id}-top`, y, label: "extraible" });
+      points.push({ key: `${piece.id}-bottom`, y: y + BOARD_THICKNESS, label: "extraible" });
+    });
   cell.drawers.filter(piece => pieceOverlapsHorizontalSpace(piece, horizontalSpace, cell)).forEach(piece => {
     points.push({ key: `${piece.id}-top`, y: Number(piece.y || 0), label: "cajonera" });
     points.push({ key: `${piece.id}-bottom`, y: Number(piece.y || 0) + Number(piece.height || 0), label: "cajonera" });
@@ -3578,11 +8203,13 @@ function getCellDimensionPoints(cell, placard, ajusteMm, banquinaMm, horizontalS
     const rows = Math.max(1, Number(piece.shelves ?? 1) + 1);
     const height = Number(piece.yBottom || 0) - Number(piece.yTop || 0);
     for (let i = 1; i < rows; i++) {
-      points.push({ key: `${piece.id}-row-${i}`, y: Number(piece.yTop || 0) + (height / rows) * i, label: "estante ordenador" });
+      const y = Number(piece.yTop || 0) + (height / rows) * i;
+      points.push({ key: `${piece.id}-row-${i}-top`, y, label: "estante ordenador" });
+      points.push({ key: `${piece.id}-row-${i}-bottom`, y: y + BOARD_THICKNESS, label: "estante ordenador" });
     }
   });
   return points
-    .filter(point => Number.isFinite(point.y) && point.y >= top && point.y <= bottom)
+    .filter(point => Number.isFinite(point.y) && point.y >= clearTop && point.y <= clearBottom)
     .sort((a, b) => a.y - b.y)
     .filter((point, index, list) => index === 0 || Math.abs(point.y - list[index - 1].y) > 4);
 }
@@ -4012,7 +8639,7 @@ function materialColor(name) {
   return "#a47b53";
 }
 
-function MeasuredChecklist({ number, title, text, labels, values, onChange }) {
+function MeasuredChecklist({ number, title, text, labels, values, environments, onChange }) {
   return (
     <section className="card form-section-block">
       <SectionHead number={number} title={title} text={text} />
@@ -4024,11 +8651,409 @@ function MeasuredChecklist({ number, title, text, labels, values, onChange }) {
               {label}
             </label>
             <textarea value={values[key]?.measurements || ""} onChange={event => onChange(key, { measurements: event.target.value })} placeholder="Medidas, altura, distancia desde pared, observaciones..." />
+            {values[key]?.active ? <SurveyPointFields points={values[key].points || []} environments={environments}
+              onChange={points => onChange(key, { points })} /> : null}
           </article>
         ))}
       </div>
     </section>
   );
+}
+
+function getFurnitureSurveyZones(form, environmentId, wallId, wall) {
+  return ["installations", "obstacles"].flatMap(group =>
+    Object.entries(form[group] || {}).flatMap(([key, value]) => value.active
+      ? (value.points || []).filter(point => point.wallId === wallId && point.environmentId === environmentId)
+        .map(point => ({ ...point, group, label: (group === "installations" ? INSTALLATION_LABELS : OBSTACLE_LABELS)[key], rect: surveyRect(point, wall) }))
+        .filter(point => point.rect)
+      : [])
+  );
+}
+
+function FurnitureSurveyPreview({ form, furniture, bottomOffset = 0, onSaveNotches, onMovePiece, onMoveDivider, overlayTarget, mountingForm, placement }) {
+  const [open, setOpen] = useState(false);
+  const [activeEnvironment, setActiveEnvironment] = useState("");
+  const [selectedWall, setWallId] = useState("principal");
+  const [selectedOffset, setOffset] = useState(0);
+  const wallId = placement?.wall || selectedWall;
+  const offset = placement?.x ?? selectedOffset;
+  const [installations, setInstallations] = useState(true);
+  const [obstacles, setObstacles] = useState(true);
+  const environments = form.environments || [];
+  const environment = environments.find(item => item.id === activeEnvironment) || environments[0];
+  const width = Number(furniture.width);
+  const height = Number(furniture.height);
+  if (!(width > 0 && height > 0) || !environment) return null;
+  const layout = form.kitchenLayout || {};
+  const wall = {
+    width: Math.max(1, Number(wallId === "lateral" ? (placement ? environment.availableDepth : layout.plannerSideWidth) : environment.totalWidth) || width + offset),
+    height: Math.max(1, Number(wallId === "lateral" && !placement ? layout.plannerSideHeight : environment.totalHeight) || height + bottomOffset)
+  };
+  const module = { x: offset, y: wall.height - height - bottomOffset, width, height };
+  const pieces = cabinetSurveyPieces(module, BOARD_THICKNESS);
+  const depth = Number(furniture.depth);
+  const horizontal = furniture.cells ? [
+    { ...pieces[2], depth, name: "Techo", role: "top" },
+    { ...pieces[3], depth, name: "Piso", role: "floor" }
+  ] : [];
+  if (bottomOffset) pieces.push({
+    x: offset + 15, y: wall.height - bottomOffset, width: Math.max(1, width - 30), height: bottomOffset, z: 15
+  });
+  let cellX = offset + BOARD_THICKNESS;
+  const movable = [];
+  const dividers = [];
+  for (const [index, cell] of (furniture.cells || []).entries()) {
+    for (const shelf of cell.shelves || []) {
+      const piece = { x: cellX + Number(shelf.xStart || 0), y: module.y + Number(shelf.y || 0),
+        width: Number(shelf.xWidth ?? cell.width), height: BOARD_THICKNESS };
+      pieces.push(piece);
+      horizontal.push({ ...piece, depth: placardDepthRules(furniture).internalShelf, name: `Estante de celda ${index + 1}`, shelfId: shelf.id, shelf, cell });
+      if (shelf.role !== "baulera") movable.push({ ...piece, item: shelf, cell, collection: "shelves", name: `Estante de celda ${index + 1}`, anchor: 0 });
+    }
+    for (const [collection, label, anchor, fixedHeight] of [
+      ["drawers", "Cajonera", 0, null], ["shoeShelves", "Botinero", 65, 130],
+      ["pulloutShelves", "Extraíble", 65, 130], ["percheros", "Perchero", 45, 90]
+    ]) {
+      for (const item of cell[collection] || []) {
+        const componentHeight = fixedHeight ?? Number(item.height);
+        if (!(componentHeight > 0)) continue;
+        const piece = { x: cellX + Number(item.xStart || 0), y: module.y + Number(item.y || 0) - anchor,
+          width: Number(item.xWidth ?? cell.width), height: componentHeight };
+        pieces.push(piece);
+        movable.push({ ...piece, item, cell, collection, anchor, name: `${label} de celda ${index + 1}` });
+      }
+    }
+    cellX += Number(cell.width || 0);
+    if (index < furniture.cells.length - 1) {
+      const divider = { x: cellX, y: module.y + BOARD_THICKNESS, width: BOARD_THICKNESS, height: Math.max(0, height - 2 * BOARD_THICKNESS), depth };
+      pieces.push(divider);
+      dividers.push({ divider, index });
+    }
+    cellX += BOARD_THICKNESS;
+  }
+  const zones = getFurnitureSurveyZones(form, environment.id, wallId, wall);
+  const warnings = zones.filter(zone => pieces.some(piece => overlapsSurveyRect(piece, zone.rect)));
+  const mountingConflicts = candidate => findMountingHoleConflicts(generatePiecePlans(candidate, calculateMaterialsFromForm(candidate)));
+  const baseline = open && mountingForm ? mountingConflicts(mountingForm) : [];
+  const conflictKey = issue => JSON.stringify([issue.planId, ...[issue.a, issue.b].sort()]);
+  const knownConflicts = new Set(baseline.map(conflictKey));
+  const dividerMoves = open && onMoveDivider ? dividers.flatMap(({ divider, index }) => {
+    const left = mountingForm.placard.cells[index];
+    const right = mountingForm.placard.cells[index + 1];
+    if ([left, right].some(cell => cell.organizers?.length || cell.drawers?.length)) return [];
+    const transpose = rect => ({ ...rect, x: rect.y, y: rect.x, width: rect.height, height: rect.width, downOnly: false });
+    const target = suggestVerticalClearance(transpose(divider), zones.map(zone => transpose(zone.rect)),
+      divider.x - Number(left.width) + 120, divider.x + Number(right.width) - 120 + divider.width, [], x => {
+        const delta = x - divider.x;
+        const cells = mountingForm.placard.cells.map((cell, i) => i === index ? scaleCellToWidth(cell, Number(cell.width) + delta)
+          : i === index + 1 ? scaleCellToWidth(cell, Number(cell.width) - delta) : cell);
+        return !mountingConflicts({ ...mountingForm, placard: { ...mountingForm.placard, cells } })
+          .some(issue => !knownConflicts.has(conflictKey(issue)));
+      });
+    return target === null ? [] : [{ index, delta: target - divider.x }];
+  }) : [];
+  const adjustments = open && onMovePiece ? movable.flatMap(piece => {
+    if (piece.cell.organizers.length) return [];
+    const withoutPiece = { ...piece.cell, [piece.collection]: piece.cell[piece.collection].filter(item => item.id !== piece.item.id) };
+    const blocked = getCellOccupiedRanges(withoutPiece).map(range => ({
+      x: piece.x, y: module.y + range.start, width: piece.width, height: range.end - range.start, margin: 0, depth: Infinity
+    }));
+    const target = suggestVerticalClearance(piece, zones.map(zone => zone.rect), module.y + BOARD_THICKNESS,
+      module.y + height - BOARD_THICKNESS, blocked, y => {
+        const nextY = y - module.y + piece.anchor;
+        const next = { ...mountingForm, placard: { ...mountingForm.placard,
+          cells: mountingForm.placard.cells.map(cell => cell.id === piece.cell.id ? {
+            ...cell, [piece.collection]: cell[piece.collection].map(item => item.id === piece.item.id ? { ...item, y: nextY } : item)
+          } : cell)
+        } };
+        return !mountingConflicts(next).some(issue => !knownConflicts.has(conflictKey(issue)));
+      });
+    return target === null ? [] : [{ ...piece, nextY: target - module.y + piece.anchor }];
+  }) : [];
+  const notches = zones.filter(zone => zone.group === "obstacles" && zone.label === OBSTACLE_LABELS.columna)
+    .flatMap(zone => horizontal.flatMap(piece => {
+      const notch = cornerNotch(piece, zone.rect);
+      return notch ? [{ ...notch, name: piece.name, id: zone.id, role: piece.role, shelfId: piece.shelfId }] : [];
+    }));
+  const surveyMarks = zones.filter(zone => zone.group === "installations" ? installations : obstacles).map(({ id, rect, label, group }) =>
+    <rect key={id} x={rect.x} y={rect.y} width={rect.width} height={rect.height} fill={group === "installations" ? "#39a9dc" : "#db8a3b"}><title>{label}</title></rect>
+  );
+  return <details className="card furniture-survey-preview" onToggle={event => setOpen(event.currentTarget.open)}>
+    {overlayTarget && open && createPortal(
+      <svg aria-label="Instalaciones y obstaculos sobre el placard" role="img" className="placard-survey-overlay"
+        viewBox={`${module.x} ${module.y} ${width} ${height}`} preserveAspectRatio="none">{surveyMarks}</svg>, overlayTarget
+    )}
+    <summary>Relevamiento de pared</summary>
+    <div className="form-grid compact-form-grid">
+      <label>Ambiente<select value={environment.id} onChange={event => setActiveEnvironment(event.target.value)}>
+        {environments.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select></label>
+      <label>Pared<select value={wallId} disabled={Boolean(placement)} onChange={event => setWallId(event.target.value)}>
+        <option value="principal">Principal</option><option value="lateral">Lateral</option>
+      </select></label>
+      <label>Posición desde la izquierda (mm)<input type="number" min="0" value={offset} readOnly={Boolean(placement)} onChange={event => setOffset(Math.max(0, Number(event.target.value) || 0))} /></label>
+    </div>
+    <div className="layout-mode-grid kitchen-planner-options">
+      <button type="button" aria-pressed={installations} className={installations ? "selected" : "secondary"} onClick={() => setInstallations(value => !value)}>Instalaciones</button>
+      <button type="button" aria-pressed={obstacles} className={obstacles ? "selected" : "secondary"} onClick={() => setObstacles(value => !value)}>Obstáculos</button>
+    </div>
+    {!onMoveDivider && <svg role="img" aria-label="Vista frontal de pared y mueble" viewBox={`0 0 ${wall.width} ${wall.height}`}>
+      <rect width={wall.width} height={wall.height} fill="none" stroke="currentColor" strokeWidth="8" />
+      <rect {...module} fill="#708884" fillOpacity=".18" />
+      {pieces.map((piece, index) => <rect key={index} {...piece} fill="currentColor" />)}
+      {surveyMarks}
+    </svg>}
+    {dividerMoves.map(({ index, delta }) => <div className="editor-notice" key={index}>
+      <span>Lateral interno {index + 1}: {Math.abs(delta).toFixed(1)} mm hacia la {delta < 0 ? "izquierda" : "derecha"}</span>
+      <button type="button" className="secondary" onClick={() => onMoveDivider(index, delta)}>Mover lateral</button>
+    </div>)}
+    {warnings.length ? <ul className="editor-notice">{warnings.map(zone => <li key={zone.id}>Posible interferencia: {zone.label}</li>)}</ul> : null}
+    {placement && (offset + width > wall.width || module.y < 0) ? <p className="editor-notice">El placard excede las medidas cargadas de esta pared.</p> : null}
+    {baseline.length ? <ul className="editor-notice">{baseline.map((issue, index) =>
+      <li key={index}>{issue.title}: se superponen las perforaciones de {issue.labels.join(" y ")}.</li>
+    )}</ul> : null}
+    {adjustments.map(piece => <div className="editor-notice" key={piece.item.id}>
+      <p>{piece.name}: {piece.item.y} → {piece.nextY} mm desde arriba.</p>
+      <button type="button" className="secondary" onClick={() => onMovePiece(piece.cell.id, piece.collection, piece.item.id, piece.nextY)}>Aplicar movimiento</button>
+    </div>)}
+    {notches.length ? <div className="editor-notice">
+      <strong>Mochetas sugeridas (sin aplicar al despiece)</strong>
+      <ul>{notches.map((notch, index) => <li key={`${notch.id}-${index}`}>{notch.name}: esquina trasera {notch.side}, {notch.width} × {notch.depth} mm.</li>)}</ul>
+      {onSaveNotches ? <button type="button" className="secondary" onClick={() => onSaveNotches(notches)}>Marcar cortes manuales en planos</button> : null}
+    </div> : null}
+    {onSaveNotches && form.manualNotches?.length ? <button type="button" className="secondary" onClick={() => onSaveNotches([])}>Quitar marcas de mocheta de los planos</button> : null}
+  </details>;
+}
+
+function sameResizeHardware(before, after) {
+  const signature = module => calculateMaterialsFromForm({
+    selectedFurnitureType: "cocina",
+    kitchenLayout: { modules: [module] }
+  }).hardware.map(({ item, length, width, quantity }) => JSON.stringify([item, length, width, quantity])).sort().join("|");
+  return signature(before) === signature(after);
+}
+
+function RoomModelPreview({ layout, modules = [], placard, placements = [], onPlacementsChange, surveyForm }) {
+  const [open, setOpen] = useState(false);
+  const [images, setImages] = useState({});
+  const [photoId, setPhotoId] = useState("");
+  const [photo, setPhoto] = useState(null);
+  const photos = (surveyForm?.environments || []).flatMap(environment =>
+    (environment.photos || []).filter(item => item?.id && item.wallId).map(item => ({ ...item, environment: environment.name }))
+  );
+  const selectedPhoto = photos.find(item => item.id === photoId);
+  useEffect(() => {
+    if (!open || !photoId) return undefined;
+    let active = true;
+    let url;
+    loadSurveyPhoto(photoId).then(blob => {
+      if (!active) return;
+      if (blob) url = URL.createObjectURL(blob);
+      setPhoto({ id: photoId, url });
+    }).catch(() => { if (active) setPhoto({ id: photoId }); });
+    return () => { active = false; if (url) URL.revokeObjectURL(url); };
+  }, [open, photoId]);
+  useEffect(() => {
+    if (open) loadMelamineImages().then(setImages).catch(() => {});
+  }, [open]);
+  const saved = placard && open ? loadLibraryFurniture().filter(item => item.form?.selectedFurnitureType === "placard") : [];
+  const available = [
+    ...placements.map(item => ({ id: item.id, name: item.snapshot?.name || "Placard no disponible", form: item.snapshot })),
+    ...saved.filter(item => !placements.some(entry => entry.id === item.id))
+  ];
+  const boxes = [];
+  const board = (x, y, z, w, h, d, color, material) => {
+    const key = buildMelamineColor({ descripcion: material })?.key || normalizeLooseText(material);
+    if (w > 0 && h > 0 && d > 0) boxes.push({ x, y, z, w, h, d, color, texture: images[key]?.imageUrl });
+  };
+  const width = Number(layout?.plannerWidth || placard?.width || 3000);
+  const sideWidth = Number(layout?.plannerSideWidth || 2400);
+  const height = Number(layout?.plannerHeight || placard?.height || 2400);
+  const floorDepth = layout?.mode === "lineal" ? 2400 : sideWidth;
+  if (open && layout) {
+    board(0, -25, 0, width, 25, floorDepth, "#aebbb4");
+    board(0, 0, -28, width, height, 28, "#cdd6d0");
+    if (layout.mode !== "lineal") board(layout.sideWallPosition === "izquierda" ? -28 : width, 0, 0, 28, Number(layout.plannerSideHeight || height), sideWidth, "#d4ddd7");
+    boxes.forEach(box => { box.architecture = true; });
+    for (const module of modules) {
+      if (module.wallId === "island" && !layout.includeIsland) continue;
+      if (module.wallId === "lateral" && layout.mode === "lineal") continue;
+      const t = BOARD_THICKNESS;
+      const wall = getKitchenWallSpec(layout, module.wallId);
+      const y = wall.height - module.y - module.height;
+      const lateral = module.wallId === "lateral";
+      const left = layout.sideWallPosition === "izquierda";
+      const put = (x, bottom, z, w, h, d, color, material) => {
+        if (lateral) board(left ? z : width - z - d, y + bottom, left ? sideWidth - module.x - x - w : module.x + x, d, h, w, color, material);
+        else board(module.x + x + (module.wallId === "island" ? Math.max(0, (width - wall.width) / 2) : 0), y + bottom, z + (module.wallId === "island" ? floorDepth / 2 : 0), w, h, d, color, material);
+      };
+      const inside = materialColor(module.interiorColor);
+      const leftMaterial = module.visibleLeft ? module.exteriorColor : module.interiorColor;
+      const rightMaterial = module.visibleRight ? module.exteriorColor : module.interiorColor;
+      put(0, 0, 0, t, module.height, module.depth, materialColor(leftMaterial), leftMaterial);
+      put(module.width - t, 0, 0, t, module.height, module.depth, materialColor(rightMaterial), rightMaterial);
+      put(t, 0, 0, module.width - 2 * t, t, module.depth, inside, module.interiorColor);
+      put(t, module.height - t, 0, module.width - 2 * t, t, module.depth, inside, module.interiorColor);
+      const faces = [[module, module.depth], ...(module.rear ? [[module.rear, -t]] : [])];
+      for (const [face, z] of faces) {
+        const drawers = [...Array(Math.max(0, Math.min(20, Math.floor(face.drawerSmall || 0)))).fill(140), ...Array(Math.max(0, Math.min(20, Math.floor(face.drawerLarge || 0)))).fill(285)];
+        const doors = face.contentMode === "doors" ? Math.max(0, Math.floor(face.doorCount || 0)) : 0;
+        if (drawers.length && face.contentMode === "drawers") {
+          let top = module.height;
+          for (const h of drawers) { const fitted = Math.min(h, top); top -= fitted; put(2, top + 2, z, module.width - 4, fitted - 4, t, materialColor(face.frontColor), face.frontColor); }
+        } else if (doors) {
+          const span = module.width / doors;
+          for (let i = 0; i < doors; i++) put(i * span + 2, 2, z, span - 4, module.height - 4, t, materialColor(face.frontColor), face.frontColor);
+        } else if (face.contentMode === "open") {
+          const count = Math.min(100, Math.max(0, Number(face.shelves) || 0));
+          for (let i = 0; i < count; i++) {
+            const top = count === 1 && face.shelfTop != null ? face.shelfTop : module.height * (i + 1) / (count + 1);
+            put(t, module.height - top - t, 0, module.width - 2 * t, t, module.depth - 20, inside, module.interiorColor);
+          }
+        }
+      }
+      if (module.wallId === "island" && !module.rear && module.islandBack === "board") put(0, 0, 0, module.width, module.height, t, materialColor(module.exteriorColor));
+    }
+  } else if (open && placard) {
+    const models = [{ model: placard, wall: "principal", x: 0 }, ...placements.flatMap(placement => {
+      const item = placement.snapshot;
+      return item ? [{ ...placement, model: normalizePlacard(item.placard, item.furniture) }] : [];
+    })];
+    const span = Math.max(1, ...models.filter(item => item.wall === "principal").map(item => item.x + item.model.width));
+    const roomDepth = Math.max(1600, ...models.filter(item => item.wall === "lateral").map(item => item.x + item.model.width));
+    for (const { model, wall, x: cursor } of models) {
+      const put = (x, y, z, w, h, d, color, material) => wall === "lateral"
+        ? board(span - z - d, y, x, d, h, w, color, material)
+        : board(x, y, z, w, h, d, color, material);
+      const t = BOARD_THICKNESS;
+      const h = getUsefulPlacardHeight(model);
+      const base = model.banquina ? 100 : 0;
+      const color = id => materialColor(model.pieceColors?.[id]);
+      put(cursor, base, 0, model.width, t, model.depth, color("piso"), model.pieceColors?.piso);
+      put(cursor, base + h - t, 0, model.width, t, model.depth, color("techo"), model.pieceColors?.techo);
+      put(cursor, base + t, 0, t, h - 2 * t, model.depth, color("lateral-terminal-izq"), model.pieceColors?.["lateral-terminal-izq"]);
+      put(cursor + model.width - t, base + t, 0, t, h - 2 * t, model.depth, color("lateral-terminal-der"), model.pieceColors?.["lateral-terminal-der"]);
+      let x = cursor + t;
+      for (const [index, cell] of model.cells.entries()) {
+        for (const shelf of cell.shelves || []) put(x + Number(shelf.xStart || 0), base + h - Number(shelf.y || 0) - t, 0, Number(shelf.xWidth ?? cell.width), t, placardDepthRules(model).internalShelf, color(shelf.id), model.pieceColors?.[shelf.id]);
+        x += cell.width;
+        if (index < model.cells.length - 1) put(x, base + t, 0, t, h - 2 * t, placardDepthRules(model).internalBase, color(`lateral-interno-${index + 1}`));
+        x += t;
+      }
+    }
+    board(0, -25, 0, span, 25, roomDepth, "#aebbb4");
+    boxes.at(-1).architecture = true;
+    board(0, 0, -25, span, placard.height, 25, "#d4ddd7");
+    boxes.at(-1).architecture = true;
+    if (models.some(item => item.wall === "lateral")) {
+      board(span, 0, 0, 25, placard.height, roomDepth, "#d4ddd7");
+      boxes.at(-1).architecture = true;
+    }
+  }
+  return <details className="room-model-preview" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{layout ? "Cocina completa en 3D" : "Conjunto de placares en 3D"}</summary>
+    {open ? <>
+      {placard ? <div className="layout-mode-grid kitchen-planner-options">
+        {available.map(item => {
+          const placement = placements.find(entry => entry.id === item.id);
+          const update = patch => onPlacementsChange(placements.map(entry => entry.id === item.id ? { ...entry, ...patch } : entry));
+          return <div key={item.id}>
+            <button type="button" className={placement ? "selected" : "secondary"} aria-pressed={Boolean(placement)}
+              onClick={() => onPlacementsChange(placement ? placements.filter(entry => entry.id !== item.id)
+                : [...placements, { id: item.id, snapshot: wardrobeSnapshot(item), wall: "lateral", x: Math.max(Number(placard.depth) || 0,
+                  ...placements.filter(entry => entry.wall === "lateral").map(entry => entry.x +
+                    (Number(entry.snapshot?.placard?.width) || 0))
+                ) }])}>{item.name}</button>
+            {placement ? <>
+              <label>Pared<select value={placement.wall} onChange={event => update({ wall: event.target.value })}>
+                <option value="principal">Principal</option><option value="lateral">Lateral derecha</option>
+              </select></label>
+              <label>Distancia desde la esquina (mm)<input type="number" min="0" value={placement.x}
+                onChange={event => update({ x: Math.max(0, Number(event.target.value) || 0) })} /></label>
+              {surveyForm && item.form ? <PlacedPlacardSurvey form={surveyForm} savedForm={item.form} placement={placement} /> : null}
+              {!item.form ? <p role="status">No se encuentra el placard original. No se incluye en producción.</p> : null}
+            </> : null}
+          </div>;
+        })}
+      </div> : null}
+      {photos.length ? <label>Vista del ambiente
+        <select value={photoId} onChange={event => { setPhoto(null); setPhotoId(event.target.value); }}>
+          <option value="">3D libre</option>
+          {photos.map(item => <option key={item.id} value={item.id}>{item.environment} · {item.wallId === "lateral" ? "Lateral" : "Principal"} · {item.name}</option>)}
+        </select>
+      </label> : null}
+      {selectedPhoto && photo?.id === photoId && !photo.url ? <p role="status">La foto no está disponible en este navegador.</p> : null}
+      <React.Suspense fallback={<p>Cargando 3D…</p>}>
+        <RoomScene key={selectedPhoto?.id || "free"} boxes={boxes} photoId={selectedPhoto?.id} photoAlignment={selectedPhoto?.alignment}
+          onGeneratePhoto={surveyForm ? references => generateAiClientRender(surveyForm, surveyForm.projectNumber || "0", references) : undefined}
+          photoUrl={selectedPhoto && photo?.id === photoId ? photo.url : null} photoWall={selectedPhoto?.wallId}
+          leftWall={layout?.sideWallPosition === "izquierda"} />
+      </React.Suspense>
+    </> : null}
+  </details>;
+}
+
+function PlacedPlacardSurvey({ form, savedForm, placement }) {
+  const placard = normalizePlacard(savedForm.placard, savedForm.furniture);
+  return <FurnitureSurveyPreview form={form} placement={placement}
+    bottomOffset={placard.banquina ? 100 : 0}
+    furniture={{ ...placard, height: getUsefulPlacardHeight(placard), banquina: false, ajuste: false }} />;
+}
+
+function SurveyPhotoThumbnail({ photo }) {
+  const [url, setUrl] = useState("");
+  const id = photo?.id;
+  useEffect(() => {
+    if (!id) return undefined;
+    let active = true;
+    let objectUrl;
+    loadSurveyPhoto(id).then(blob => {
+      if (!active || !blob) return;
+      objectUrl = URL.createObjectURL(blob);
+      setUrl(objectUrl);
+    }).catch(() => {});
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [id]);
+  return url ? <a href={url} target="_blank" rel="noreferrer"><img className="survey-photo-thumbnail" src={url} alt={photo.name} /></a>
+    : <small>{typeof photo === "string" ? photo : photo.name}</small>;
+}
+
+function SurveyPointFields({ points, environments, onChange }) {
+  function update(index, patch) {
+    onChange(points.map((point, i) => i === index ? { ...point, ...patch } : point));
+  }
+  return <>
+    {points.map((point, index) => (
+      <fieldset key={point.id}>
+        <legend>Ubicación {index + 1}</legend>
+        <div className="form-grid compact-form-grid">
+          <label>Ambiente<select value={point.environmentId} onChange={event => update(index, { environmentId: event.target.value })}>
+            {environments.map(environment => <option key={environment.id} value={environment.id}>{environment.name}</option>)}
+          </select></label>
+          <label>Pared<select value={point.wallId} onChange={event => update(index, { wallId: event.target.value })}>
+            <option value="principal">Principal</option><option value="lateral">Lateral</option>
+          </select></label>
+          <label>Medir desde<select value={point.fromRight ? "right" : "left"} onChange={event => update(index, { fromRight: event.target.value === "right" })}>
+            <option value="left">Izquierda</option><option value="right">Derecha</option>
+          </select></label>
+          <label>Medir desde<select value={point.fromTop ? "top" : "bottom"} onChange={event => update(index, { fromTop: event.target.value === "top" })}>
+            <option value="bottom">Piso</option><option value="top">Arriba</option>
+          </select></label>
+          {Object.entries({ x: "Distancia horizontal", y: "Distancia vertical", width: "Ancho", height: "Alto", depth: "Saliente", margin: "Margen por lado" }).map(([key, label]) => (
+            <label key={key}>{label} (mm)<input type="number" min="0" value={point[key] ?? ""} onChange={event => update(index, { [key]: event.target.value === "" ? "" : Number(event.target.value) })} /></label>
+          ))}
+        </div>
+        <button type="button" className="secondary" onClick={() => onChange(points.filter(item => item.id !== point.id))}>Quitar ubicación</button>
+      </fieldset>
+    ))}
+    <button type="button" className="secondary" onClick={() => onChange([...points, {
+      id: crypto.randomUUID?.() || `survey-${Date.now()}`, environmentId: environments[0]?.id, wallId: "principal",
+      x: "", y: "", width: 150, height: 80, depth: 0, margin: 20
+    }])}>Agregar ubicación</button>
+  </>;
 }
 
 function Feature({ number, title, text }) {

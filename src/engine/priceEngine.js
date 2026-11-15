@@ -1,5 +1,6 @@
 const PRICE_STORAGE_KEY = "imperio-v2-price-catalog";
 const PRICE_MAP_KEY = "imperio-v2-price-map";
+const PRICE_FAVORITES_KEY = "imperio-v2-price-favorites";
 
 export function loadStoredCatalog() {
   try {
@@ -25,6 +26,18 @@ export function saveStoredPriceMap(map) {
   localStorage.setItem(PRICE_MAP_KEY, JSON.stringify(map || {}));
 }
 
+export function loadStoredPriceFavorites() {
+  try {
+    return JSON.parse(localStorage.getItem(PRICE_FAVORITES_KEY) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredPriceFavorites(favorites) {
+  localStorage.setItem(PRICE_FAVORITES_KEY, JSON.stringify(favorites || []));
+}
+
 export async function parsePriceXlsx(file) {
   const buffer = await file.arrayBuffer();
   const entries = await readXlsxAsZip(buffer);
@@ -34,14 +47,14 @@ export async function parsePriceXlsx(file) {
   return parsePriceSheet(sheet, sharedStrings);
 }
 
-export function calculateBudget({ materials, optimization, catalog, priceMap, laborPercent = 70, laborOverride = null, finalPercent = 13 }) {
+export function calculateBudget({ materials, optimization, catalog = [], priceMap = {}, priceFavorites = [], laborPercent = 70, laborOverride = null, finalPercent = 13 }) {
   const rows = [
     ...plateBudgetItems(optimization?.pieces, "Placa melamina 18mm"),
     ...plateBudgetItems(optimization?.backs, "Fondo 3mm"),
     ...(materials?.edgeBanding || []),
     ...(materials?.hardware || [])
   ].map(item => {
-    const product = findProductForMaterial(item, catalog, priceMap);
+    const product = findProductForMaterial(item, catalog, priceMap, priceFavorites);
     const purchase = product ? calculatePurchase(item, product) : emptyPurchase(item);
     return { item, product, ...purchase };
   });
@@ -72,16 +85,43 @@ export function searchCatalog(catalog, query) {
   });
 }
 
-export function findProductForMaterial(item, catalog, priceMap = {}) {
+export function findProductForMaterial(item, catalog = [], priceMap = {}, priceFavorites = []) {
   const key = materialKey(item);
   const storedCode = priceMap[key];
   const stored = catalog.find(product => product.codigo === storedCode);
   if (stored) return stored;
+  const favorite = findFavoriteProduct(item, catalog, priceFavorites);
+  if (favorite) return favorite;
   return findSuggestedProduct(item, catalog);
 }
 
 export function materialKey(item) {
   return [item.item, item.length, item.width, item.color].join("|");
+}
+
+export function defaultPriceKeyForGroup(group) {
+  return `default|${group || "otros"}`;
+}
+
+export function materialPreferenceGroup(item) {
+  const text = normalizeSearch(`${item?.item || ""} ${item?.color || ""}`);
+  if (text.includes("FILO")) return "filo";
+  if (text.includes("FONDO") || text.includes("CHAPADUR")) return "fondo";
+  if (text.includes("PLACA") || text.includes("MELAMINA") || text.includes("AGLOMERADO") || text.includes("MDF")) return "placa";
+  if (text.includes("GUIA")) return "guia";
+  if (text.includes("BISAGRA")) return "bisagra";
+  if (text.includes("MINIFIX")) return "minifix";
+  if (text.includes("RAFIX")) return "rafix";
+  if (text.includes("TARUGO")) return "tarugo";
+  if (text.includes("TORNILLO") || text.includes("TRONILLO")) return "tornillo";
+  if (text.includes("MANIJON")) return "manijon";
+  if (text.includes("MANIJA")) return "manija";
+  if (text.includes("CAÑO") || text.includes("CANO")) return "cano";
+  if (text.includes("PATA")) return "pata";
+  if (text.includes("PATIN")) return "patin";
+  if (text.includes("COLA")) return "cola";
+  if (text.includes("KIT")) return "kit";
+  return "otros";
 }
 
 function plateBudgetItems(optimization, name) {
@@ -121,15 +161,27 @@ function calculatePurchase(item, product) {
     };
   }
 
-  const units = Math.max(1, Number(product.unidades) || 1);
+  const units = Math.max(1, Math.floor(Number(product.unidades) || detectUnits(product.descripcion)));
+  if (name.startsWith("PAQUETE ")) {
+    return {
+      quantityNeeded: needed, quantityBuy: needed, unitsPerPackage: units, purchaseUnit: "paquete",
+      purchasedUnits: needed * units, surplusUnits: null,
+      unitPrice: product.precio, subtotal: product.precio * needed,
+      detail: `${needed} paquete(s)`
+    };
+  }
   if (isPackageMaterial(item) && units > 1) {
     const packages = Math.ceil(needed / units);
     return {
       quantityNeeded: needed,
       quantityBuy: packages,
+      unitsPerPackage: units,
+      purchaseUnit: "paquete",
+      purchasedUnits: packages * units,
+      surplusUnits: packages * units - needed,
       unitPrice: product.precio,
       subtotal: product.precio * packages,
-      detail: `${packages} paquete(s) de ${units}`
+      detail: `${packages} paquete(s) de ${units} · sobran ${packages * units - needed} u`
     };
   }
 
@@ -144,7 +196,7 @@ function calculatePurchase(item, product) {
 
 function isPackageMaterial(item) {
   const text = normalizeSearch(item.item);
-  return ["MINIFIX", "RAFIX", "BISAGRA", "TARUGO", "GUIA", "MANIJA", "MANIJON"].some(word => text.includes(word));
+  return ["MINIFIX", "RAFIX", "BISAGRA", "TARUGO", "GUIA", "MANIJA", "MANIJON", "PATA", "PATIN", "TORNILLO"].some(word => text.includes(word));
 }
 
 function findSuggestedProduct(item, catalog) {
@@ -152,11 +204,42 @@ function findSuggestedProduct(item, catalog) {
   for (const rule of rules) {
     const found = catalog.find(product => {
       const text = normalizeSearch(`${product.codigo} ${product.descripcion}`);
-      return rule.every(word => text.includes(normalizeSearch(word)));
+      return matchesPriceRule(text, rule);
     });
     if (found) return found;
   }
   return null;
+}
+
+function findFavoriteProduct(item, catalog, favorites) {
+  const rules = priceSearchRules(item);
+  const itemGroup = materialPreferenceGroup(item);
+  const ordered = [...(favorites || [])]
+    .filter(favorite => favorite?.codigo)
+    .sort((a, b) => Number(a.rank || 999) - Number(b.rank || 999));
+
+  for (const favorite of ordered) {
+    const product = catalog.find(candidate => candidate.codigo === favorite.codigo);
+    if (!product) continue;
+    const favoriteGroup = favorite.group || materialPreferenceGroup({ item: product.descripcion });
+    if (favoriteGroup !== itemGroup) continue;
+    const text = normalizeSearch(`${product.codigo} ${product.descripcion}`);
+    const matchesItem = rules.some(rule => matchesPriceRule(text, rule));
+    if (matchesItem) return product;
+  }
+
+  return null;
+}
+
+function matchesPriceRule(text, rule) {
+  return rule.every(word => {
+    const term = normalizeSearch(word);
+    if (/^\d+MM$/.test(term)) {
+      const mm = Number(term.slice(0, -2));
+      return new RegExp(`(?:^|[^0-9])(?:${mm}(?:\\s*MM)?|${mm / 10}\\s*CM)(?![0-9])`).test(text);
+    }
+    return text.includes(term);
+  });
 }
 
 function priceSearchRules(item) {
@@ -177,12 +260,14 @@ function priceSearchRules(item) {
   if (text.includes("FILO")) return [["FILO", "PEGADO"], ["FILOPEGADO"]];
   if (text.includes("MINIFIX")) return [["MINIFIX"]];
   if (text.includes("RAFIX")) return [["RAFIX"]];
-  if (text.includes("GUIA")) return [["GUIA"]];
+  if (text.includes("GUIA")) return Number(item.length) > 0 ? [["GUIA", `${Number(item.length)}MM`]] : [["GUIA"]];
   if (text.includes("BISAGRAS CODO 0")) return [["BISAGRA", "CODO 0"]];
   if (text.includes("BISAGRAS CODO 9")) return [["BISAGRA", "CODO 9"], ["BISAGRA", "CODO 17"]];
   if (text.includes("MANIJON")) return [["MANIJON"], ["MANIJ", "ON"]];
   if (text.includes("MANIJA")) return [["MANIJA"]];
   if (text.includes("CAÑO OVAL") || text.includes("CANO OVAL")) return [["CAÑO", "OVAL"], ["CANO", "OVAL"]];
+  if (text.startsWith("PAQUETE ") && text.includes("PATA")) return [["PATA", "REGULABLE", "PAQUETE"], ["PATA", "REGULABLE", "PACK"], ["PATA", "REGULABLE", "X4"], ["PATA", "REGULABLE", "X 4"], ["PATA", "REGULABLE", "POR 4"]];
+  if (text.includes("PATA")) return [["PATA", "REGULABLE"]];
   if (text.includes("PATIN")) return [["PATIN", "REGULABLE"], ["PATIN"]];
   if (text.includes("TARUGO")) return [["TARUGO"]];
   if (text.includes("TORNILLOS 45")) return [["TORNILLO", "45"], ["TRONILLO", "45"]];
@@ -245,8 +330,10 @@ function parsePrice(value) {
 }
 
 function detectUnits(description) {
-  const match = String(description).match(/\(X\s*(\d+)\s*UN/i);
-  return match ? Number(match[1]) : 1;
+  const text = String(description || "");
+  const match = text.match(/(?:^|[\s(])(?:POR|PACK(?:\s+DE)?|PAQUETE(?:\s+DE)?)\s+(\d+)\b(?![.,]\d|\s*(?:MM|CM)\b)/i)
+    || text.match(/(?:^|[\s(])X\s*(\d+)\s*(?:UN(?:IDADES?|DS?)?\b|\)|$)/i);
+  return match ? Math.max(1, Number(match[1])) : 1;
 }
 
 async function readXlsxAsZip(buffer) {

@@ -4,13 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "node --test",
     "dev": "npx vite --host 127.0.0.1",
     "build": "npx vite build",
     "preview": "npx vite preview --host 127.0.0.1"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.119.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "vite": "^5.4.0"
