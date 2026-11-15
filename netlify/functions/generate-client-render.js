@@ -1,6 +1,8 @@
-const { generateClientRender } = require("./openai-image-core.cjs");
+import imageCore from "./openai-image-core.cjs";
 
-exports.handler = async function handler(event) {
+const { generateClientRender } = imageCore;
+
+export async function handler(event) {
   if (event.httpMethod !== "POST") {
     return json(405, { error: "Metodo no permitido." });
   }
@@ -20,7 +22,7 @@ exports.handler = async function handler(event) {
       error: error.message || "No se pudo generar la imagen."
     });
   }
-};
+}
 
 function json(statusCode, body) {
   return {
