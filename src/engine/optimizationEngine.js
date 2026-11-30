@@ -18,8 +18,8 @@ function optimizeGroup(items, label, settings) {
   const groups = [...byColor.entries()].map(([color, pieces]) => ({
     color,
     label,
-    orientation: orientationForColor(color, settings),
-    ...packPieces(pieces, orientationForColor(color, settings))
+    orientation: orientationForColor(pieces[0].color, settings),
+    ...packPieces(pieces, orientationForColor(pieces[0].color, settings))
   }));
 
   return {
@@ -40,7 +40,8 @@ function expandBoardItems(items) {
       item: item.item,
       length: cutDimension(item.length),
       width: cutDimension(item.width),
-      color: item.color || "Blanco - Aglomerado 18mm"
+      color: item.color || "Blanco - Aglomerado 18mm",
+      thickness: item.thickness
     })))
     .sort((a, b) => (b.length * b.width) - (a.length * a.width));
 }
@@ -57,7 +58,8 @@ function isBoardPiece(item) {
 function groupByColor(items) {
   const map = new Map();
   items.forEach(item => {
-    const color = item.color || "Sin color";
+    const material = item.color || "Sin color";
+    const color = item.thickness ? `${material} · ${item.thickness} mm` : material;
     if (!map.has(color)) map.set(color, []);
     map.get(color).push(item);
   });

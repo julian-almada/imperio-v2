@@ -1,13 +1,27 @@
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { TransformControls } from "three/addons/controls/TransformControls.js";
 
 import { photoAlignmentKey, readPhotoAlignment } from "./engine/surveyPhotos.js";
+import { DOOR_PROFILE_ALLOWANCE, HANDLE_FINISHES } from "./engine/doorHandle.js";
 
-export default function RoomScene({ boxes, photoId, photoUrl, photoWall, photoAlignment, leftWall, onGeneratePhoto }) {
+const NO_LIGHTS = [];
+export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off", photoId, photoUrl, photoWall, photoAlignment, leftWall, onGeneratePhoto, finishMode, onSelectModule, selectedPanelId, onMovePanel }) {
   const viewport = useRef(null);
   const controlsRef = useRef(null);
   const [failed, setFailed] = useState(false);
+  const [frontsOpen, setFrontsOpen] = useState(false);
+  const [quality, setQuality] = useState(false);
+  const [touchOrbit, setTouchOrbit] = useState(false);
+  const touchOrbitRef = useRef(false);
+  touchOrbitRef.current = touchOrbit;
+  const openRef = useRef(false);
+  const cameraState = useRef(null);
+  const frontStates = useRef(new Map());
+  const modeRef = useRef(null);
+  modeRef.current = { finishMode, onSelectModule, selectedPanelId, onMovePanel };
+  const editable = Boolean(onMovePanel);
   const [captureStatus, setCaptureStatus] = useState("");
   const [generating, setGenerating] = useState(false);
   const [photoRender, setPhotoRender] = useState("");
@@ -18,7 +32,7 @@ export default function RoomScene({ boxes, photoId, photoUrl, photoWall, photoAl
   useEffect(() => {
     const host = viewport.current;
     const scene = new THREE.Scene();
-    if (!photoUrl) scene.background = new THREE.Color("#e9eeec");
+    if (!photoUrl) scene.background = new THREE.Color("#323735");
     let renderer;
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: Boolean(photoUrl) });
@@ -27,15 +41,28 @@ export default function RoomScene({ boxes, photoId, photoUrl, photoWall, photoAl
       return undefined;
     }
     setFailed(false);
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(quality ? Math.max(devicePixelRatio, 1.5) : devicePixelRatio, quality ? 2 : 1.25));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.06;
+    renderer.shadowMap.enabled = !photoUrl;
+    renderer.shadowMap.type = quality ? THREE.PCFShadowMap : THREE.BasicShadowMap;
     host.appendChild(renderer.domElement);
     const group = new THREE.Group();
     const textures = new Map();
     const loader = new THREE.TextureLoader();
+    const moving = [];
     let active = true;
     for (const box of boxes) {
       if (photoUrl && box.architecture) continue;
-      const material = new THREE.MeshStandardMaterial({ color: box.color || "#ffffff" });
+      const material = new THREE.MeshStandardMaterial({ color: box.color || "#ffffff",
+        roughness: box.architecture ? .92 : { matte: .79, satin: .48, gloss: .24 }[box.finish] ?? .67 });
+      if (box.led) {
+        material.color.set(lighting === "off" ? "#9aa6a1" : box.color);
+        if (lighting !== "off") {
+          material.emissive.set(box.color);
+          material.emissiveIntensity = .8;
+        }
+      }
       if (box.texture) {
         if (!textures.has(box.texture)) {
           const entry = { materials: [] };
@@ -49,35 +76,182 @@ export default function RoomScene({ boxes, photoId, photoUrl, photoWall, photoAl
             renderer.render(scene, camera);
           }, undefined, () => {});
           entry.texture.colorSpace = THREE.SRGBColorSpace;
+          entry.texture.wrapS = entry.texture.wrapT = THREE.RepeatWrapping;
+          entry.texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
           textures.set(box.texture, entry);
         }
         textures.get(box.texture).materials.push(material);
       }
-      const mesh = new THREE.Mesh(
-        new THREE.BoxGeometry(box.w, box.h, box.d),
-        material
-      );
+      const profile = box.motion?.hardware === "manijon";
+      const topProfile = profile && box.motion.kind === "drawer";
+      const horizontalProfile = profile && (box.motion.lift || topProfile);
+      const allowance = profile ? Math.max(0, Math.min(DOOR_PROFILE_ALLOWANCE, (horizontalProfile ? box.h : box.motion.span) - 1)) : 0;
+      const acrossZ = profile && Math.abs(Math.sin(box.motion.angle)) > .5;
+      const panelW = box.w - (profile && !horizontalProfile && !acrossZ ? allowance : 0);
+      const panelH = box.h - (horizontalProfile ? allowance : 0);
+      const panelD = box.d - (profile && !horizontalProfile && acrossZ ? allowance : 0);
+      const geometry = new THREE.BoxGeometry(panelW, panelH, panelD);
+      if (profile) {
+        if (horizontalProfile) geometry.translate(0, (topProfile ? -1 : 1) * allowance / 2, 0);
+        else {
+          const shift = (box.motion.hinge || -1) * allowance / 2;
+          geometry.translate(Math.cos(box.motion.angle) * shift, 0, -Math.sin(box.motion.angle) * shift);
+        }
+      }
+      if (box.physicalTexture) {
+        const uv = geometry.getAttribute("uv");
+        const dimensions = [[box.d, box.h], [box.d, box.h], [box.w, box.d], [box.w, box.d], [box.w, box.h], [box.w, box.h]];
+        const sampleW = Number(box.sampleWidth) > 0 ? Number(box.sampleWidth) : 300;
+        const sampleH = Number(box.sampleHeight) > 0 ? Number(box.sampleHeight) : 300;
+        for (let i = 0; i < uv.count; i++) {
+          const [w, h] = dimensions[Math.floor(i / 4)];
+          const u = uv.getX(i) * w, v = uv.getY(i) * h;
+          uv.setXY(i, box.rotateGrain ? -v / sampleW : u / sampleW, box.rotateGrain ? u / sampleH : v / sampleH);
+        }
+      }
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.castShadow = !box.architecture && !box.led;
+      mesh.receiveShadow = true;
+      mesh.userData.moduleId = box.moduleId;
       mesh.position.set(box.x + box.w / 2, box.y + box.h / 2, box.z + box.d / 2);
       mesh.rotation.y = box.angle || 0;
       group.add(mesh);
+      if (box.motion) {
+        const { angle, span, hinge } = box.motion;
+        const axis = new THREE.Vector3(Math.cos(angle), 0, -Math.sin(angle));
+        const outward = new THREE.Vector3(Math.sin(angle), 0, Math.cos(angle));
+        const parts = [];
+        if (profile) {
+          const { direction = 1 } = box.motion;
+          const sign = -(hinge || -1);
+          const stock = Math.abs(axis.z) > .5 ? box.w : box.d;
+          const finish = Object.hasOwn(HANDLE_FINISHES, box.motion.handleFinish) ? HANDLE_FINISHES[box.motion.handleFinish] : null;
+          const metal = new THREE.MeshStandardMaterial({ color: finish?.color || "#687173", metalness: .55, roughness: finish?.roughness ?? .34 });
+          const tip = box.motion.profile === "C" ? [allowance / 2 - 2, 4, stock, 0] :
+            [allowance / 2 - 2, 4, stock / 2, stock / 4];
+          for (const [offset, strip, reach, normal] of [[0, allowance, 1.5, -stock / 2], [-allowance / 2 + 1, 2, stock, 0], tip]) {
+            const piece = new THREE.Mesh(new THREE.BoxGeometry(horizontalProfile ? span : strip, horizontalProfile ? strip : box.h, reach), metal);
+            if (horizontalProfile) piece.position.y = (topProfile ? 1 : -1) * (box.h / 2 - allowance / 2 + offset);
+            else piece.position.addScaledVector(axis, sign * (span / 2 - allowance / 2 + offset));
+            piece.position.addScaledVector(outward, direction * normal);
+            piece.rotation.y = angle;
+            piece.castShadow = true;
+            mesh.add(piece);
+          }
+        } else if (["manija", "manijon"].includes(box.motion.hardware)) {
+          const bar = box.motion.hardware === "manijon";
+          const short = Math.min(96, span * .54);
+          const door = box.motion.kind === "door";
+          const verticalHandle = bar && door && !box.motion.lift;
+          const width = verticalHandle ? 12 : short;
+          const height = verticalHandle ? Math.min(440, box.h * .7) : 12;
+          const depth = bar ? 20 : 4;
+          const toward = box.motion.direction || 1;
+          const handle = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth),
+            new THREE.MeshStandardMaterial({ color: "#565d5f", metalness: .65, roughness: .38 }));
+          const x = door && !box.motion.lift ? -(hinge || -1) * Math.max(0, span / 2 - (verticalHandle ? 35 : short / 2 + 24)) : 0;
+          handle.position.addScaledVector(axis, x).addScaledVector(outward, toward * ((Math.abs(axis.z) > .5 ? box.w : box.d) + depth) / 2);
+          if (box.motion.lift) handle.position.y = -box.h / 2 + 32;
+          handle.rotation.y = angle;
+          handle.castShadow = true;
+          mesh.add(handle);
+        }
+        if (box.motion.kind === "drawer") {
+          const depth = box.motion.travel, side = 12, height = Math.max(10, box.h * .68);
+          for (const [x, y, z, w, h, d] of [
+            [-span / 2 + side, -box.h / 2 + height / 2, depth / 2, side, height, depth],
+            [span / 2 - side, -box.h / 2 + height / 2, depth / 2, side, height, depth],
+            [0, -box.h / 2 + height / 2, depth - side, span - side * 3, height, side],
+            [0, -box.h / 2 + side / 2, depth / 2, span - side * 3, side, depth]
+          ]) {
+            if (w <= 0) continue;
+            const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: "#eee9df" }));
+            part.position.copy(mesh.position).addScaledVector(axis, x).addScaledVector(outward, -z * box.motion.direction);
+            part.position.y += y;
+            part.rotation.y = angle;
+            part.userData.moduleId = box.moduleId;
+            group.add(part);
+            parts.push({ part, rest: part.position.clone() });
+          }
+        }
+        const id = JSON.stringify([box.moduleId, box.motion.kind, box.x, box.y, box.z, box.w, box.h, box.d]);
+        const saved = frontStates.current.get(id);
+        const initial = openRef.current ? box.motion.groupOpening ?? 1 : 0;
+        const pivot = mesh.position.clone();
+        if (box.motion.lift) pivot.y += box.h / 2;
+        else pivot.addScaledVector(axis, (hinge || 0) * span / 2);
+        moving.push({ id, mesh, parts, rest: mesh.position.clone(), axis, outward, pivot, height: box.h, value: saved?.value ?? initial, target: saved?.target ?? initial, ...box.motion });
+      }
     }
-    scene.add(group, new THREE.HemisphereLight("#ffffff", "#8c8075", 2));
-    const key = new THREE.DirectionalLight("#fff2de", 2.2);
+    const lit = lighting !== "off";
+    scene.add(group, new THREE.HemisphereLight("#ffffff", "#9a8d80", lit ? .75 : 1.35));
+    const tone = lighting === "cold" ? "#d6e9ff" : "#ffd4a4";
+    const key = new THREE.DirectionalLight(lit && !lights.length ? tone : "#fff5e9", lit && lights.length ? .75 : 2.15);
     key.position.set(3000, 5000, 4000);
     scene.add(key);
+    const fill = new THREE.DirectionalLight("#e7f0ff", .55);
+    fill.position.set(-2400, 1800, 1500);
+    scene.add(fill);
+    if (lit) for (const light of lights.slice(0, 32)) {
+      const { position, intensity, down } = Array.isArray(light) ? { position: light } : light;
+      const bulb = down ? new THREE.SpotLight(tone, intensity, 2600, Math.PI / 3, .6, 2)
+        : new THREE.PointLight(tone, intensity || 1800000, intensity ? 1300 : 4500, 2);
+      bulb.position.set(...position);
+      scene.add(bulb);
+      if (down) {
+        bulb.target.position.set(position[0], position[1] - 600, position[2]);
+        scene.add(bulb.target);
+      }
+    }
     const bounds = new THREE.Box3().setFromObject(group);
     const center = bounds.getCenter(new THREE.Vector3());
     const size = bounds.getSize(new THREE.Vector3());
     const distance = Math.max(600, size.length());
+    key.target.position.copy(center);
+    key.position.copy(center).add(new THREE.Vector3(distance * .4, distance * .85, distance * .55));
+    key.castShadow = !photoUrl;
+    const mapSize = quality && !matchMedia("(pointer: coarse)").matches ? 2048 : 1024;
+    key.shadow.mapSize.set(mapSize, mapSize);
+    Object.assign(key.shadow.camera, { left: -distance / 2, right: distance / 2, top: distance / 2, bottom: -distance / 2, near: 1, far: distance * 3 });
+    key.shadow.camera.updateProjectionMatrix();
+    key.shadow.normalBias = 3;
+    key.shadow.bias = -0.00012;
+    scene.add(key.target);
     const camera = new THREE.PerspectiveCamera(42, 1, 1, distance * 30);
     const orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enabled = !photoUrl;
     const render = () => renderer.render(scene, camera);
+    let transform;
+    let axisDrag = false;
+    function selectPanel(id) {
+      if (!transform) return;
+      const mesh = group.children.find(item => item.userData.moduleId === id);
+      if (mesh) transform.attach(mesh);
+      else transform.detach();
+      render();
+    }
+    if (editable) {
+      transform = new TransformControls(camera, renderer.domElement);
+      transform.showXY = transform.showXZ = transform.showYZ = transform.showXYZ = false;
+      scene.add(transform.getHelper());
+      transform.addEventListener("change", render);
+      transform.addEventListener("dragging-changed", event => { orbit.enabled = !event.value; });
+      transform.addEventListener("mouseDown", () => { axisDrag = true; });
+      transform.addEventListener("mouseUp", () => {
+        const axis = transform.axis?.toLowerCase();
+        const mesh = transform.object;
+        const box = boxes.find(item => item.moduleId === mesh?.userData.moduleId);
+        const half = { x: box?.w / 2, y: box?.h / 2, z: box?.d / 2 };
+        if (box && ["x", "y", "z"].includes(axis)) modeRef.current.onMovePanel?.(box.moduleId, axis, mesh.position[axis] - half[axis]);
+      });
+      selectPanel(modeRef.current.selectedPanelId);
+    }
     orbit.addEventListener("change", render);
     const view = mode => {
       const aspect = host.clientWidth / Math.max(1, host.clientHeight);
       const d = distance * 1.55 / Math.min(1, aspect);
-      const directions = { front: [0, 0, 1], top: [0, 1, .001], perspective: [1, .72, 1.35],
+      const hasSideWall = boxes.some(box => box.architecture && box.w < box.d && box.h > box.w);
+      const directions = { front: [0, 0, 1], top: [0, 1, .001], side: [1, 0, 0], perspective: [hasSideWall && !leftWall ? -1 : 1, .72, 1.35],
         photo: photoWall === "lateral" ? [leftWall ? 1 : -1, 0, 0] : [0, 0, 1] };
       const direction = new THREE.Vector3(...directions[mode]).normalize();
       if (mode === "photo") {
@@ -93,7 +267,116 @@ export default function RoomScene({ boxes, photoId, photoUrl, photoWall, photoAl
       orbit.update();
       render();
     };
-    controlsRef.current = { view, render, canvas: renderer.domElement };
+    let frame;
+    const vertical = new THREE.Vector3(0, 1, 0);
+    function pose() {
+      for (const item of moving) {
+        const value = item.value;
+        if (item.kind === "drawer") {
+          const offset = value * item.travel * item.direction;
+          item.mesh.position.copy(item.rest).addScaledVector(item.outward, offset);
+          for (const { part, rest } of item.parts) part.position.copy(rest).addScaledVector(item.outward, offset);
+        }
+        else if (item.foldLeaf === "lower") {
+          const upperAngle = -value * Math.PI / 2;
+          const lowerAngle = value * Math.PI / 3;
+          const joint = item.pivot.clone().addScaledVector(vertical, item.height + item.foldGap)
+            .add(new THREE.Vector3(0, -item.height - item.foldGap / 2, 0).applyAxisAngle(item.axis, upperAngle));
+          item.mesh.position.copy(joint)
+            .add(new THREE.Vector3(0, -(item.height + item.foldGap) / 2, 0).applyAxisAngle(item.axis, lowerAngle));
+          item.mesh.quaternion.setFromAxisAngle(item.axis, lowerAngle);
+        } else if (item.lift) {
+          const angle = -value * item.direction * Math.PI / 2;
+          item.mesh.position.copy(item.rest).sub(item.pivot).applyAxisAngle(item.axis, angle).add(item.pivot);
+          item.mesh.quaternion.setFromAxisAngle(item.axis, angle);
+        } else {
+          const angle = value * item.hinge * item.direction * Math.PI / 2;
+          item.mesh.position.copy(item.rest).sub(item.pivot).applyAxisAngle(vertical, angle).add(item.pivot);
+          item.mesh.rotation.y = angle;
+        }
+      }
+      render();
+    }
+    function animate(open, only) {
+      if (open !== undefined) for (const item of moving) {
+        if (!only || only === item || (only.foldGroup && only.foldGroup === item.foldGroup)) {
+          item.target = open ? (only ? 1 : item.groupOpening ?? 1) : 0;
+        }
+      }
+      cancelAnimationFrame(frame);
+      const start = performance.now(), initial = moving.map(item => item.value);
+      const tick = now => {
+        const t = Math.min(1, (now - start) / 380);
+        moving.forEach((item, i) => { item.value = initial[i] + (item.target - initial[i]) * (t * t * (3 - 2 * t)); });
+        pose();
+        if (t < 1) frame = requestAnimationFrame(tick);
+      };
+      frame = requestAnimationFrame(tick);
+    }
+    const canvas = renderer.domElement;
+    const updateTouchMode = () => { canvas.style.touchAction = touchOrbitRef.current ? "none" : "pan-y"; };
+    const leaveTouchForPage = event => {
+      if (event.pointerType === "touch" && !touchOrbitRef.current) event.stopImmediatePropagation();
+    };
+    updateTouchMode();
+    const ray = new THREE.Raycaster();
+    const pointers = new Set();
+    let down = null;
+    const press = event => {
+      if (!transform?.dragging) axisDrag = false;
+      pointers.add(event.pointerId);
+      down = pointers.size === 1 && event.button === 0
+        ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null;
+    };
+    const move = event => {
+      if (down?.id === event.pointerId && Math.hypot(event.clientX - down.x, event.clientY - down.y) > 5) down = null;
+    };
+    const cancel = event => { pointers.delete(event.pointerId); down = null; };
+    const release = event => {
+      move(event);
+      const tap = down?.id === event.pointerId && pointers.size === 1 && event.button === 0;
+      cancel(event);
+      if (!tap || photoUrl || axisDrag) return;
+      const rect = canvas.getBoundingClientRect();
+      ray.setFromCamera(new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2), camera);
+      let hit = ray.intersectObjects(group.children, true)[0]?.object;
+      if (hit?.parent?.isMesh) hit = hit.parent;
+      if (modeRef.current.finishMode) {
+        if (hit?.userData.moduleId) modeRef.current.onSelectModule?.(hit.userData.moduleId);
+        return;
+      }
+      const item = moving.find(entry => entry.mesh === hit || entry.parts.some(({ part }) => part === hit));
+      if (item) animate(!item.target, item);
+      else if (hit?.userData.moduleId) modeRef.current.onSelectModule?.(hit.userData.moduleId);
+    };
+    canvas.addEventListener("pointerdown", press, true);
+    canvas.addEventListener("pointerdown", leaveTouchForPage, true);
+    canvas.addEventListener("pointermove", move);
+    canvas.addEventListener("pointerup", release);
+    canvas.addEventListener("pointercancel", cancel);
+    canvas.addEventListener("lostpointercapture", cancel);
+    function captureRender() {
+      const source = renderer.domElement;
+      const canvas = document.createElement("canvas");
+      const width = Math.max(1, host.clientWidth);
+      const height = Math.max(1, host.clientHeight);
+      const ratio = renderer.getPixelRatio();
+      const exportRatio = quality ? Math.min(3840 / Math.max(width, height), 3) : ratio;
+      try {
+        renderer.setPixelRatio(exportRatio);
+        renderer.setSize(width, height, false);
+        render();
+        canvas.width = source.width;
+        canvas.height = source.height;
+        canvas.getContext("2d").drawImage(source, 0, 0);
+        return canvas;
+      } finally {
+        renderer.setPixelRatio(ratio);
+        renderer.setSize(width, height, false);
+        render();
+      }
+    }
+    controlsRef.current = { view, render, animate, captureRender, selectPanel, updateTouchMode, canvas: renderer.domElement };
     const resize = new ResizeObserver(() => {
       const width = Math.max(1, host.clientWidth);
       const height = Math.max(1, host.clientHeight);
@@ -105,17 +388,42 @@ export default function RoomScene({ boxes, photoId, photoUrl, photoWall, photoAl
     });
     resize.observe(host);
     view(photoUrl ? "photo" : "perspective");
+    if (!photoUrl && cameraState.current) {
+      camera.position.copy(cameraState.current.position);
+      orbit.target.copy(cameraState.current.target);
+      orbit.update();
+    }
+    pose();
+    if (moving.some(item => item.value !== item.target)) animate();
     return () => {
       active = false;
+      frontStates.current = new Map(moving.map(({ id, value, target }) => [id, { value, target }]));
+      if (!photoUrl) cameraState.current = { position: camera.position.clone(), target: orbit.target.clone() };
+      cancelAnimationFrame(frame);
+      canvas.removeEventListener("pointerdown", press, true);
+      canvas.removeEventListener("pointerdown", leaveTouchForPage, true);
+      canvas.removeEventListener("pointermove", move);
+      canvas.removeEventListener("pointerup", release);
+      canvas.removeEventListener("pointercancel", cancel);
+      canvas.removeEventListener("lostpointercapture", cancel);
       controlsRef.current = null;
       resize.disconnect();
+      transform?.dispose();
       orbit.dispose();
-      group.children.forEach(mesh => { mesh.geometry.dispose(); mesh.material.dispose(); });
+      group.traverse(mesh => { if (mesh.isMesh) { mesh.geometry.dispose(); mesh.material.dispose(); } });
       textures.forEach(({ texture }) => texture.dispose());
       renderer.dispose();
       renderer.domElement.remove();
     };
-  }, [boxes, photoUrl, photoWall, leftWall]);
+  }, [boxes, lights, lighting, photoUrl, photoWall, leftWall, quality, editable]);
+
+  useEffect(() => {
+    controlsRef.current?.selectPanel(selectedPanelId);
+  }, [selectedPanelId]);
+
+  useEffect(() => {
+    controlsRef.current?.updateTouchMode();
+  }, [touchOrbit]);
 
   useEffect(() => {
     if (photoUrl) controlsRef.current?.view("photo");
@@ -182,13 +490,19 @@ export default function RoomScene({ boxes, photoId, photoUrl, photoWall, photoAl
   async function downloadComposition() {
     setCaptureStatus("");
     try {
-      const { canvas } = await captureComposition();
+      let canvas;
+      if (photoUrl) ({ canvas } = await captureComposition());
+      else {
+        const view = controlsRef.current;
+        if (!view) throw new Error("La vista todavia no esta lista.");
+        canvas = view.captureRender();
+      }
       const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
       if (!blob) throw new Error("No se pudo exportar la composicion");
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = "imperio-composicion-ambiente.png";
+      link.download = photoUrl ? "imperio-composicion-ambiente.png" : "imperio-render.png";
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch {
@@ -207,11 +521,23 @@ export default function RoomScene({ boxes, photoId, photoUrl, photoWall, photoAl
         {generating ? "Generando…" : "Enviar foto a OpenAI y generar render"}
       </button> : null}
       {captureStatus ? <p role="status">{captureStatus}</p> : null}
-    </div> : <div className="page-head-actions">
-      {[["front", "Frente"], ["top", "Planta"], ["perspective", "Perspectiva"]].map(([mode, label]) =>
-        <button key={mode} type="button" className="secondary" disabled={failed} onClick={() => controlsRef.current?.view(mode)}>{label}</button>
+    </div> : <div className="page-head-actions room-scene-toolstrip">
+      <button type="button" className="secondary compact-toggle" aria-pressed={touchOrbit}
+        onClick={() => setTouchOrbit(value => !value)}>Gestos 3D</button>
+      <button type="button" className="secondary compact-toggle" aria-pressed={quality}
+        onClick={() => setQuality(value => !value)}>Alta calidad</button>
+      <button type="button" className="secondary" disabled={failed} onClick={downloadComposition}>Descargar imagen</button>
+      {[["front", "Frente"], ["top", "Planta"], ...(editable ? [["side", "Lateral"]] : []), ["perspective", "Perspectiva"]].map(([mode, label]) =>
+          <button key={mode} type="button" className="secondary" disabled={failed} onClick={() => controlsRef.current?.view(mode)}>{label}</button>
       )}
+      {boxes.some(box => box.motion) && <button type="button" className="secondary room-front-toggle" aria-pressed={frontsOpen} disabled={failed} onClick={() => {
+        openRef.current = !openRef.current;
+        setFrontsOpen(openRef.current);
+        controlsRef.current?.animate(openRef.current);
+      }}><span aria-hidden="true" className="room-front-label-size">Cerrar puertas y cajones</span>
+        <span>{frontsOpen ? "Cerrar puertas y cajones" : "Abrir puertas y cajones"}</span></button>}
     </div>}
+    {!photoUrl && captureStatus ? <p role="status">{captureStatus}</p> : null}
     {failed ? <p role="status">Este navegador no pudo iniciar WebGL.</p> : null}
     <div ref={viewport} className={photoUrl ? "room-scene-viewport room-scene-photo" : "room-scene-viewport"}
       style={photoUrl ? { backgroundImage: `url("${photoUrl}")`, "--photo-x": `${alignment.x}%`, "--photo-y": `${alignment.y}%`, "--photo-scale": alignment.scale / 100 } : undefined}

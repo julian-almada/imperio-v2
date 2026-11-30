@@ -1,4 +1,4 @@
--- Run only on the staging database after migrations 001-003.
+-- Run only on the staging database after migrations 001-004.
 begin;
 insert into auth.users (id, email) values
  ('10000000-0000-4000-8000-000000000001', 'qa-owner@example.invalid'),
@@ -23,6 +23,7 @@ declare
   editor_id constant uuid := '10000000-0000-4000-8000-000000000002';
   p uuid;
   stock uuid;
+  materials jsonb;
   photo constant jsonb := '{"surveyPhotos":{"photo":"data:image/png;base64,AA=="}}';
 begin
   perform set_config('request.jwt.claim.sub', owner_id::text, true);
@@ -46,6 +47,17 @@ begin
   assert (select count(*) from public.imperio_v2_save_project(c, p, 1, 'QA stale', '{}')) = 0;
   assert (select count(*) from public.imperio_v2_finance_entries where company_id = c and project_id = p) = 2;
   assert (select sum(quantity) from public.imperio_v2_stock_moves where company_id = c and project_id = p) = 7;
+  materials := jsonb_build_array(jsonb_build_object('item_id', stock, 'quantity', 2));
+  perform public.imperio_v2_confirm_manufacturing(c, p, 100, 300, 120, materials);
+  begin
+    perform public.imperio_v2_confirm_manufacturing(c, p, 100, 300, 120, materials);
+    raise exception 'QA expected a duplicate rejection';
+  exception when raise_exception then
+    if sqlerrm not like '%ya tiene una fabricacion confirmada%' then raise; end if;
+  end;
+  assert (select count(*) from public.imperio_v2_manufacturing where company_id = c and project_id = p) = 1;
+  assert (select sum(quantity) from public.imperio_v2_stock_moves where company_id = c and project_id = p) = 5;
+  assert (select count(*) from public.imperio_v2_finance_entries where company_id = c and project_id = p and amount = 120) = 1;
 
   perform set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000003', true);
   assert (select count(*) from public.imperio_v2_messages where company_id = c) = 1;

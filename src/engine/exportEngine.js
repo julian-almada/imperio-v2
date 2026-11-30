@@ -1,5 +1,8 @@
 import { materialKey } from "./priceEngine.js";
 import { cutDimension } from "./cutDimensions.js";
+import ottimoTemplate from "./ottimoTemplate.generated.js";
+
+const OTTIMO_ROWS_PER_SHEET = 16;
 
 export async function createProjectPackageBlob({ form, materials, optimization, budget, plans, renderedPlanSvgs = [], aiClientImage = null, surveyPhotos = {} }) {
   const files = {};
@@ -22,14 +25,18 @@ export async function createProjectPackageBlob({ form, materials, optimization, 
   files[`${baseName}/pdf/05-presupuesto.pdf`] = await svgsToPdf(buildBudgetSvgs({ budget, projectNumber }));
 
   const plateOrderGroups = groupPiecesByMaterial(exportMaterials.pieces);
-  if (plateOrderGroups.length <= 1) {
-    files[`${baseName}/excel/pedido-de-placas-ottimo.xlsx`] = ottimoOrderXlsx(plateOrderGroups[0]?.items || exportMaterials.pieces, form, projectNumber, plateOrderGroups[0]?.material);
-  } else {
-    plateOrderGroups.forEach((group, index) => {
-      const suffix = `${String(index + 1).padStart(2, "0")}-${safeFileName(colorPvcName(group.material))}`;
-      files[`${baseName}/excel/pedido-de-placas/pedido-de-placas-ottimo-${suffix}.xlsx`] = ottimoOrderXlsx(group.items, form, projectNumber, group.material);
-    });
-  }
+  const plateOrders = (plateOrderGroups.length ? plateOrderGroups : [{ material: "Blanco - Aglomerado 18mm", items: [] }]).flatMap(group => {
+    const items = groupOrderPieces(group.items);
+    return Array.from({ length: Math.max(1, Math.ceil(items.length / OTTIMO_ROWS_PER_SHEET)) }, (_, page) => ({
+      material: group.material,
+      items: items.slice(page * OTTIMO_ROWS_PER_SHEET, (page + 1) * OTTIMO_ROWS_PER_SHEET)
+    }));
+  });
+  plateOrders.forEach(({ material, items }, index) => {
+    const suffix = `${String(index + 1).padStart(2, "0")}-${safeFileName(colorPvcName(material))}`;
+    const name = plateOrders.length === 1 ? "pedido-de-placas-ottimo.xlsx" : `pedido-de-placas/pedido-de-placas-ottimo-${suffix}.xlsx`;
+    files[`${baseName}/excel/${name}`] = ottimoOrderXlsx(items, material);
+  });
   files[`${baseName}/excel/herrajes-y-accesorios.xlsx`] = hardwareOrderXlsx(materials?.hardware || [], budget, projectNumber);
 
   files[`${baseName}/maquinas/corte/piezas-corte.csv`] = machineCutCsv(allBoardPieces);
@@ -256,7 +263,8 @@ function groupPiecesByMaterial(items = []) {
   groupOrderPieces(items)
     .filter(item => isNumber(item.length) && isNumber(item.width))
     .forEach(item => {
-      const material = item.color || "Blanco - Aglomerado 18mm";
+      const color = item.color || "Blanco - Aglomerado 18mm";
+      const material = item.thickness ? `${color} · ${item.thickness} mm` : color;
       const key = material.toLowerCase();
       if (!groups.has(key)) groups.set(key, { material, items: [] });
       groups.get(key).items.push(item);
@@ -276,8 +284,11 @@ function groupOrderPieces(items = []) {
         Number(item.length),
         Number(item.width),
         item.color || "Blanco - Aglomerado 18mm",
+        item.thickness || "",
         grainAxis(item),
-        edge.join("|")
+        edge.join("|"),
+        item.frontEdgeColor || "",
+        item.bottomEdgeColor || ""
       ].join("::").toLowerCase();
       const quantity = Math.max(1, Math.ceil(Number(item.quantity || 1)));
       const existing = groups.get(key);
@@ -331,45 +342,32 @@ function hardwareToCsv(items) {
   ]);
 }
 
-function ottimoOrderXlsx(items, form = {}, projectNumber, materialColor = "") {
-  const groupedItems = groupOrderPieces(items);
-  const firstColor = materialColor || items.find(item => item.color)?.color || "Blanco - Aglomerado 18mm";
-  const pvcColor = colorPvcName(firstColor);
-  const rows = [
-    ["Cliente", "Julián Almada", "", "", "", "", "", "", "", "", "", "", ""],
-    ["Material", firstColor, "", "", "", "", "", "", "", "", "", "", ""],
-    ["Color Pvc", pvcColor, "", "", "", "", "", "", "", "", "", "", ""],
-    ["", "", "2 y 4", "1 y 3", "", "", "Respeta Veta 1", "", "", "ancho", "largo", "ancho", "largo"],
-    ["Numeracion", "Descripcion", "Largo", "Ancho", "Cantidad", "Vacio", "Veta", "Cero", "Cero", 1, 2, 3, 4],
-    ...groupedItems
-      .filter(item => isNumber(item.length) && isNumber(item.width))
-      .map(item => {
-        const quantity = Math.max(1, Math.ceil(Number(item.quantity || 1)));
-        const edge = edgeCodesForItem(item);
-        return [
-          "",
-          item.item || "Pieza",
-          Number(item.length || 0),
-          Number(item.width || 0),
-          quantity,
-          "",
-          grainAxis(item) ? 1 : "",
-          0,
-          0,
-          edge[0],
-          edge[1],
-          edge[2],
-          edge[3]
-        ];
-      })
-      .map((row, index) => [index + 1, ...row.slice(1)])
-  ];
-
-  return xlsxFromRows("Pedido OTTIMO", rows, {
-    merges: ["B1:E1", "B2:E2", "B3:E3"],
-    widths: [13, 34, 12, 12, 12, 10, 12, 10, 10, 10, 10, 10, 10],
-    headerRows: [1, 2, 3, 5]
+function ottimoOrderXlsx(items, materialColor) {
+  const values = new Map([["B1", "Julián Almada"], ["B2", materialColor], ["B3", colorPvcName(materialColor)]]);
+  items.forEach((item, index) => {
+    const description = (item.item || "Pieza") +
+      (item.frontEdgeColor && item.frontEdgeColor !== item.color ? ` (canto frontal: ${colorPvcName(item.frontEdgeColor)})` : "") +
+      (item.bottomEdgeColor && item.bottomEdgeColor !== item.color ? ` (canto inferior: ${colorPvcName(item.bottomEdgeColor)})` : "");
+    const row = [index + 1, description, Number(item.length), Number(item.width),
+      Math.max(1, Math.ceil(Number(item.quantity || 1))), "", grainAxis(item) ? 1 : "", 0, 0,
+      ...edgeCodesForItem(item).map(code => code ? "BCO22" : "")];
+    row.forEach((value, column) => {
+      if (value !== "") values.set(`${String.fromCharCode(65 + column)}${index + 6}`, value);
+    });
   });
+  const parts = Object.fromEntries(Object.entries(ottimoTemplate).map(([name, data]) => [
+    name, Uint8Array.from(atob(data), char => char.charCodeAt(0))
+  ]));
+  const sheet = "xl/worksheets/sheet1.xml";
+  parts[sheet] = new TextDecoder().decode(parts[sheet]).replace(/<c r="([A-M]\d+)" s="(\d+)"\/>/g, (cell, address, style) => {
+    if (!values.has(address)) return cell;
+    const value = values.get(address);
+    values.delete(address);
+    return typeof value === "number" ? `<c r="${address}" s="${style}"><v>${value}</v></c>`
+      : `<c r="${address}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(value)}</t></is></c>`;
+  });
+  if (values.size) throw new Error("La plantilla OTTIMO no contiene todas las celdas requeridas.");
+  return createZipBytes(parts);
 }
 
 function hardwareOrderXlsx(items = [], budget = {}, projectNumber) {
@@ -426,6 +424,7 @@ function cutListXlsx(items = [], projectNumber) {
 
 function edgeCodesForItem(item) {
   const description = edgeBandingDescription(item).toLowerCase();
+  if (item.bottomEdgeColor) return ["BCO 22", "BCO 22", "", ""];
   if (!description) return ["", "", "", ""];
   if (description.includes("4 lados")) return ["BCO 22", "BCO 22", "BCO 22", "BCO 22"];
   if (description.includes("2 largos")) return ["", "BCO 22", "", "BCO 22"];

@@ -243,6 +243,7 @@ function matchesPriceRule(text, rule) {
 }
 
 function priceSearchRules(item) {
+  if (String(item.item).includes("ALCBP2P")) return [["ALCBP2P"]];
   const text = normalizeSearch(item.item);
   const color = normalizeSearch(item.color || "");
 
@@ -261,6 +262,7 @@ function priceSearchRules(item) {
   if (text.includes("MINIFIX")) return [["MINIFIX"]];
   if (text.includes("RAFIX")) return [["RAFIX"]];
   if (text.includes("GUIA")) return Number(item.length) > 0 ? [["GUIA", `${Number(item.length)}MM`]] : [["GUIA"]];
+  if (text.includes("BISAGRA 180")) return [["BISAGRA", "180"]];
   if (text.includes("BISAGRAS CODO 0")) return [["BISAGRA", "CODO 0"]];
   if (text.includes("BISAGRAS CODO 9")) return [["BISAGRA", "CODO 9"], ["BISAGRA", "CODO 17"]];
   if (text.includes("MANIJON")) return [["MANIJON"], ["MANIJ", "ON"]];

@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="720" viewBox="0 0 880 720" role="img" aria-labelledby="title">
+  <title id="title">Bajo esquinero ciego derecho, vista en planta</title>
+  <rect width="880" height="720" fill="white"/>
+  <g font-family="Arial,sans-serif" fill="#171717">
+    <text x="44" y="46" font-size="24" font-weight="bold">Bajo esquinero ciego derecho</text>
+    <text x="44" y="72" font-size="15">Vista desde arriba · ejemplo con profundidad estándar de 560 mm</text>
+    <path d="M55 108H699V651" fill="none" stroke="#4a4a4a" stroke-width="10"/>
+    <text x="85" y="99" font-size="14">PARED PRINCIPAL</text>
+    <text x="722" y="170" font-size="14" transform="rotate(90 722 170)">PARED LATERAL DERECHA</text>
+    <!-- Both cabinets are 560 mm deep. The blind front touches the neighbor. -->
+    <rect x="94" y="113" width="353" height="224" fill="#fafafa" stroke="#171717" stroke-width="2"/>
+    <text x="245" y="214" font-size="18" text-anchor="middle">Bajo vecino</text>
+    <text x="245" y="238" font-size="14" text-anchor="middle">Pared principal</text>
+    <rect x="451" y="113" width="243" height="458" fill="#fafafa" stroke="#171717" stroke-width="2"/>
+    <rect x="447" y="113" width="8" height="224" fill="#e58c3a" stroke="#171717" stroke-width="1"/>
+    <path d="M451 337H694M451 347H694" fill="none" stroke="#888" stroke-dasharray="4 5"/>
+    <rect x="447" y="347" width="8" height="224" fill="white" stroke="#171717" stroke-width="1.5"/>
+    <path d="M470 121H678V562H470Z" fill="none" stroke="#777" stroke-dasharray="5 6"/>
+    <text x="578" y="194" font-size="17" text-anchor="middle">Estante entero</text>
+    <text x="578" y="217" font-size="14" text-anchor="middle">pasa detr&#225;s del frente fijo</text>
+    <path d="M455 261H489" stroke="#171717" fill="none"/>
+    <text x="496" y="266" font-size="15" font-weight="bold">Frente fijo</text>
+    <text x="496" y="286" font-size="13">Por fuera, sin bisagras</text>
+    <path d="M451 342H367" stroke="#555" fill="none"/>
+    <text x="358" y="347" font-size="14" text-anchor="end">25 mm de holgura</text>
+    <text x="571" y="458" font-size="17" text-anchor="middle">Puerta</text>
+    <path d="M451 347A224 224 0 0 0 227 571" fill="none" stroke="#777" stroke-dasharray="5 6"/>
+    <path d="M451 571H227" fill="none" stroke="#777" stroke-dasharray="5 6"/>
+    <circle cx="451" cy="568" r="5" fill="#171717"/>
+    <path d="M446 568L376 606H254" fill="none" stroke="#555"/>
+    <text x="246" y="611" font-size="14" text-anchor="end">Eje de bisagra 180</text>
+    <g fill="none" stroke="#424242">
+      <path d="M694 113H807M694 571H807M793 113V571M787 113H799M787 571H799"/>
+      <path d="M451 582V650M694 582V650M451 632H694M451 626V638M694 626V638"/>
+    </g>
+    <text x="815" y="342" font-size="17" font-weight="bold" text-anchor="middle" transform="rotate(90 815 342)">1.145 mm</text>
+    <text x="573" y="622" font-size="15" text-anchor="middle">560 mm de profundidad</text>
+    <text x="44" y="684" font-size="14">Esquema de distribuci&#243;n. Los 560 + 25 + 560 mm son tramos nominales, no medidas de corte.</text>
+  </g>
+</svg>

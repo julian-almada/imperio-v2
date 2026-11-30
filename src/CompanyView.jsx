@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { companyApi } from "./state/company.js";
 import { financeTotals, projectEntries } from "./state/companyLedger.js";
 import { exportSurveyPhotos, withPhotoAlignments } from "./engine/surveyPhotos.js";
+import { suggestManufacturingStock } from "./engine/manufacturingStock.js";
 
 export default function CompanyView({ client, user, section, form, project, onOpen, onSaved }) {
   const api = useMemo(() => client && companyApi(client), [client]);
@@ -13,6 +14,7 @@ export default function CompanyView({ client, user, section, form, project, onOp
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [projectFilter, setProjectFilter] = useState("all");
+  const [manufacturingProject, setManufacturingProject] = useState("");
   const [readAt, setReadAt] = useState("");
   const membership = memberships.find(item => item.company_id === companyId);
   const canWrite = ["owner", "editor"].includes(membership?.role);
@@ -47,6 +49,7 @@ export default function CompanyView({ client, user, section, form, project, onOp
     const tables = ["projects", ...(section === "messages" ? ["messages"] :
       section === "inventory" ? ["stock_items", "stock_moves"] :
       section === "finance" && owner ? ["finance_entries"] : [])];
+    if (owner && ["inventory", "finance"].includes(section)) tables.push("manufacturing");
     Promise.all([api.members(companyId), ...tables.map(name => api.list(name, companyId))])
       .then(([members, ...lists]) => {
         if (active) setRows({ companyId, section, members, ...Object.fromEntries(tables.map((name, index) => [name, lists[index]])) });
@@ -83,6 +86,9 @@ export default function CompanyView({ client, user, section, form, project, onOp
   const label = id => data?.members.find(member => member.user_id === id)?.display_name || "Integrante";
   const linked = project?.company_id === companyId ? project : null;
   const projects = data?.projects || [];
+  const manufacturingForm = projects.find(item => item.id === manufacturingProject)?.data?.form;
+  const stockProposal = section === "inventory" && manufacturingForm
+    ? suggestManufacturingStock(manufacturingForm, data.stock_items) : null;
   const projectName = id => projects.find(item => item.id === id)?.name || "Sin proyecto";
   const scope = projects.some(item => item.id === projectFilter) || projectFilter === "" ? projectFilter : "all";
   const movements = projectEntries(data?.stock_moves || [], scope);
@@ -133,7 +139,7 @@ export default function CompanyView({ client, user, section, form, project, onOp
       }))}>
         <label>Para<select name="recipient"><option value="">Todos</option>{data.members.filter(item => item.user_id !== user.id).map(item => <option key={item.user_id} value={item.user_id}>{item.display_name}</option>)}</select></label>
         {projectField()}<label>Mensaje<textarea name="body" required maxLength={8000} /></label>
-        <button disabled={busy}>Enviar</button>
+        <button className="company-send" disabled={busy}>Enviar</button>
       </form>}
       <ul>{[...data.messages].sort((a, b) => b.created_at.localeCompare(a.created_at)).map(item => <li key={item.id}><strong>{label(item.author_id)} · {item.recipient_id ? `Privado para ${label(item.recipient_id)}` : "Todos"}</strong><p>{item.body}</p></li>)}</ul>
     </>}
@@ -144,6 +150,43 @@ export default function CompanyView({ client, user, section, form, project, onOp
       </select></label>
     )}
     {data && section === "inventory" && <>
+      {owner && <details>
+        <summary>Confirmar fabricación y registrar cobro</summary>
+        <form className="form-grid" onSubmit={event => submit(event, async values => {
+          const { error: failure } = await client.rpc("imperio_v2_confirm_manufacturing", {
+            p_company: companyId, p_project: values.get("manufacturingProject"),
+            p_cost: values.get("materialCost"), p_sale: values.get("saleAmount"),
+            p_received: values.get("receivedAmount"),
+            p_materials: data.stock_items.flatMap(item => {
+              const quantity = values.get(`consume-${item.id}`);
+              return Number(quantity) > 0 ? [{ item_id: item.id, quantity }] : [];
+            })
+          });
+          if (failure) throw failure;
+          setManufacturingProject("");
+        })}>
+          <label>Proyecto<select name="manufacturingProject" value={manufacturingProject} onChange={event => setManufacturingProject(event.target.value)} required>
+            <option value="">Seleccionar</option>
+            {projects.filter(item => !data.manufacturing.some(row => row.project_id === item.id))
+              .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select></label>
+          <label>Costo de materiales<input name="materialCost" type="number" min="0" step=".01" required /></label>
+          <label>Importe de venta<input name="saleAmount" type="number" min="0" step=".01" required /></label>
+          <label>Cobro recibido hoy<input name="receivedAmount" type="number" min="0" step=".01" defaultValue="0" required /></label>
+          <fieldset className="form-wide" key={manufacturingProject}>
+            <legend>Cantidades a descontar</legend>
+            {stockProposal?.unmatched.length > 0 && <div role="status">
+              <p>Sin coincidencia única en inventario. Revisá estas cantidades:</p>
+              <ul>{stockProposal.unmatched.map((row, index) => <li key={index}>{row.name}: {row.quantity} {row.unit}</li>)}</ul>
+            </div>}
+            {stockProposal?.oversized.length > 0 && <p role="alert">Hay piezas que no entran en las placas. Revisá la optimización antes de confirmar.</p>}
+            {data.stock_items.map(item => <label key={item.id}>{item.name} ({item.unit})
+              <input name={`consume-${item.id}`} type="number" min="0" step=".001" defaultValue={stockProposal?.quantities[item.id] ?? ""} />
+            </label>)}
+          </fieldset>
+          <button type="submit" disabled={busy || !manufacturingProject || Boolean(stockProposal?.oversized.length)}>Confirmar fabricación</button>
+        </form>
+      </details>}
       {canWrite && <>
         <form className="form-grid" onSubmit={event => submit(event, values => api.insert("stock_items", companyId, {
           name: String(values.get("name")).trim(), unit: String(values.get("unit")).trim(), minimum: Number(values.get("minimum"))
@@ -175,6 +218,12 @@ export default function CompanyView({ client, user, section, form, project, onOp
       })}</ul>
     </>}
     {data && section === "finance" && owner && <>
+      <h3>Fabricaciones confirmadas</h3>
+      <ul>{projectEntries(data.manufacturing, scope).map(item => <li key={item.project_id}>
+        {projectName(item.project_id)} · Materiales: {formatAmount(Number(item.material_cost))}
+        {" · "}Venta: {formatAmount(Number(item.sale_amount))}
+        {" · "}Cobro al confirmar: {formatAmount(Number(item.received_amount))}
+      </li>)}</ul>
       <form className="form-grid" onSubmit={event => submit(event, values => api.insert("finance_entries", companyId, {
         kind: values.get("kind"), amount: Number(values.get("amount")), description: String(values.get("description")).trim(),
         project_id: values.get("project") || null
