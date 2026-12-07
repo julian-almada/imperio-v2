@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 530" font-family="Arial, sans-serif" font-size="15" fill="#192528">
+  <rect width="860" height="530" fill="#fff"/>
+  <text x="30" y="36" font-size="23" font-weight="bold">Bajo mesada 600 | armado y despiece</text>
+  <text x="30" y="61" fill="#46585b">Cuerpo 600 × 720 × 560 mm · esquema sin puerta · medidas en mm</text>
+  <g stroke="#263538" stroke-width="2" stroke-linejoin="round">
+    <path d="M55 177L123 115H349V382H123L55 444Z" fill="#f0f3f2"/>
+    <path d="M123 115H349V147H123Z" fill="#d88e55"/>
+    <path d="M55 177L71 162H297L281 177Z" fill="#8abcb2"/>
+    <path d="M55 310L123 248H349L281 310Z" fill="#e1e8e7"/>
+    <path d="M55 444L123 382H349L281 444Z" fill="#dbe2e0"/>
+    <path d="M281 177L349 115V382L281 444Z" fill="#f0f3f2"/>
+    <path d="M55 177V444M281 177H55" fill="none"/>
+    <path d="M65 444v35m36-77v34m167 8v35m67-97v35" stroke-width="7"/>
+  </g>
+  <g fill="none" stroke="#45565a" stroke-width="1.3">
+    <path d="M187 129V91H369"/>
+    <path d="M166 170v27h203"/>
+  </g>
+  <text x="374" y="96">Trasero: 80 en vertical</text>
+  <text x="374" y="202">Delantero: 80 en horizontal</text>
+  <text x="33" y="506">Patas regulables: 4 × 100 nominal · alto total: 820</text>
+  <text x="590" y="96" font-weight="bold">Despiece del cuerpo</text>
+  <g stroke="#263538" stroke-width="1.5">
+    <rect x="590" y="113" width="57" height="73" fill="#f0f3f2"/>
+    <rect x="590" y="201" width="65" height="64" fill="#dbe2e0"/>
+    <rect x="590" y="280" width="65" height="63" fill="#e1e8e7"/>
+    <rect x="590" y="359" width="65" height="10" fill="#d88e55"/>
+    <rect x="590" y="382" width="65" height="10" fill="#8abcb2"/>
+    <rect x="590" y="410" width="60" height="72" fill="#f0f3f2"/>
+  </g>
+  <text x="670" y="145">2 laterales · 720 × 560</text>
+  <text x="670" y="235">1 piso · 563 × 560</text>
+  <text x="670" y="315">1 estante · 563 × 550</text>
+  <text x="670" y="369">1 trasero · 563 × 80</text>
+  <text x="670" y="392">1 delantero · 563 × 80</text>
+  <text x="670" y="449">1 fondo · 594 × 714</text>
+</svg>
