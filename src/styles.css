@@ -872,6 +872,45 @@ textarea {
   margin: 18px 0 4px;
 }
 
+.auth-options { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.brief-fold > summary, .survey-fold > summary {
+  cursor: pointer;
+  padding-block: 9px;
+  font-weight: 700;
+}
+
+.brief-fold[open] > summary { margin-bottom: 8px; }
+.survey-folds { display: grid; gap: 6px; }
+.survey-fold { min-width: 0; padding-inline: 12px; border: 1px solid var(--linea); border-radius: 6px; }
+.survey-fold summary small { margin-inline-start: 8px; font-weight: 400; }
+.survey-fold-fields { display: grid; justify-items: start; gap: 10px; padding-bottom: 12px; }
+.survey-fold-fields fieldset, .survey-fold-fields > label { width: 100%; min-width: 0; }
+.survey-fold-fields textarea { width: 100%; }
+
+#kitchen-add-panel .kitchen-add-measures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr));
+  gap: 8px;
+}
+#kitchen-add-panel .kitchen-add-measures input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding-inline: 8px;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.furniture-picker.furniture-picker-compact .furniture-card {
+  min-height: 60px;
+  grid-template-columns: 42px minmax(0, 1fr);
+  align-items: center;
+}
+.furniture-picker-compact .furniture-sketch { width: 42px; height: 40px; }
+.furniture-picker-compact .furniture-title { grid-column: 2; grid-row: 1; }
+
 .furniture-picker {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
@@ -4143,15 +4182,87 @@ textarea {
   background: rgba(20,36,32,.22);
 }
 
+.island-clearances {
+  display: flex; flex-wrap: wrap; gap: 6px 14px; margin-block: 8px; font-size: 13px;
+}
+.island-position-panel > summary { scroll-margin-top: 105px; }
+.island-position-panel input, .island-position-panel select {
+  box-sizing: border-box; min-width: 0; width: 100%; min-height: 38px; font-size: 16px;
+}
+
+.kitchen-counter-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  padding-block: 8px;
+}
+.kitchen-counter-fields details { display: block; min-width: 0; }
+.kitchen-counter-fields summary { cursor: pointer; padding-block: 6px; }
+.kitchen-counter-fields label { display: grid; gap: 5px; margin-block: 6px; overflow-wrap: anywhere; }
+.kitchen-counter-fields input, .kitchen-counter-fields select {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 40px; padding: 7px 8px; font-size: 16px;
+}
+.kitchen-global-handles { margin-block: 8px; align-items: end; }
+.counter-fixture-map {
+  position: relative; min-height: 105px; border: 1px solid var(--linea); border-radius: 5px; background: var(--superficie);
+}
+.counter-fixture-map .counter-fixture {
+  position: absolute; min-width: 0; min-height: 0; padding: 0 2px; overflow: hidden; border-radius: 4px;
+  touch-action: none; cursor: grab; background: #c0ccd0; color: #202728; font-size: 11px; line-height: 1;
+}
+.counter-fixture-map .counter-fixture-hob { background: #3c4547; color: white; }
+.counter-fixture-map .counter-fixture:active, .counter-fixture-map .counter-fixture:focus-visible { z-index: 1; }
+
 .kitchen-survey-marker {
   position: absolute;
   z-index: 6;
-  overflow: hidden;
-  pointer-events: none;
+  overflow: visible;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 0;
+  cursor: grab;
+  touch-action: none;
+  padding: 0;
   border: 1px solid #a64916;
   background: #ffe3bd;
   color: #492400;
   font-size: .72rem;
+}
+
+.kitchen-survey-marker[aria-pressed="true"] { outline: 2px solid currentColor; }
+.kitchen-survey-marker:hover, .kitchen-survey-marker:focus-visible { z-index: 8; }
+.kitchen-survey-marker::after {
+  content: attr(data-tooltip);
+  display: none;
+  position: absolute;
+  left: calc(100% + 7px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: max-content;
+  max-width: 12rem;
+  padding: 5px 8px;
+  border: 1px solid var(--linea);
+  border-radius: 5px;
+  background: var(--superficie);
+  color: var(--texto);
+  box-shadow: var(--sombra);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.kitchen-survey-marker[data-tooltip-side="left"]::after { left: auto; right: calc(100% + 7px); }
+.kitchen-survey-marker:hover::after, .kitchen-survey-marker:focus-visible::after { display: block; }
+.kitchen-position-fields { padding-block: 8px; }
+.kitchen-position-dimensions { position: absolute; inset: 0; z-index: 7; pointer-events: none; color: var(--texto); }
+.kitchen-position-dimensions line { stroke: currentColor; stroke-dasharray: 3 2; }
+.kitchen-position-dimensions text {
+  fill: currentColor; stroke: var(--superficie); stroke-width: 4px; paint-order: stroke; font-size: 12px; font-weight: 700;
+}
+.room-scene-viewport { position: relative; }
+.room-dimension-label {
+  position: absolute; z-index: 2; transform: translate(-50%, -100%); padding: 3px 5px; border-radius: 4px;
+  background: #222826; color: #fff; font-size: 11px; white-space: nowrap; pointer-events: none;
 }
 
 .kitchen-survey-marker.installations {
@@ -4344,6 +4455,12 @@ textarea {
   background:
     linear-gradient(135deg, rgba(255,255,255,.58), rgba(0,0,0,.08)),
     var(--module-interior, #f7f6f1);
+}
+
+.module-type-campana .module-shell {
+  background: #a5b0b4;
+  border-top: 2px solid #657276;
+  border-bottom: 3px solid #414d50;
 }
 
 .module-door {

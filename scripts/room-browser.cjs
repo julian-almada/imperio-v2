@@ -89,6 +89,17 @@ ReactDOM.createRoot(document.querySelector("#root")).render(React.createElement(
       assert.deepEqual(await shot(), orbited, "finish changes preserve an orbited camera");
       await page.getByRole("button", { name: "Frente", exact: true }).click();
       assert.deepEqual(await shot(), opened, "drag does not toggle the open front");
+      await page.getByRole("button", { name: "Acercar 3D", exact: true }).click();
+      assert.notDeepEqual(await shot(), opened, "camera zoom changes framing");
+      await page.getByRole("button", { name: "Izquierda", exact: true }).click();
+      const leftView = await shot();
+      await page.getByRole("button", { name: "Desplazar", exact: true }).click();
+      if (!mobile) {
+        await page.mouse.move(x, y); await page.mouse.down();
+        await page.mouse.move(x + 45, y + 20, { steps: 6 }); await page.mouse.up();
+        assert.notDeepEqual(await shot(), leftView, "pan changes the framing from a side view");
+      }
+      await page.getByRole("button", { name: "Desplazar", exact: true }).click();
       await page.getByRole("button", { name: "Cocina en L" }).click();
       await page.getByRole("button", { name: "Perspectiva", exact: true }).click();
       const kitchenClosed = await shot();
@@ -124,6 +135,10 @@ ReactDOM.createRoot(document.querySelector("#root")).render(React.createElement(
       localStorage.setItem("imperio-v2-section-guide:desarrollo@imperiomuebles.local:home", "seen");
       localStorage.setItem("imperio-v2-ficha-trabajo", JSON.stringify({
         selectedFurnitureType: "cocina", furniture: { type: "Cocina completa", width: 3000, height: 2400, depth: 560 },
+        environments: [{ id: "qa-kitchen", name: "Cocina QA", totalWidth: 3000, totalHeight: 2400 }],
+        installations: { tomaCorriente: { active: true, points: [
+          { id: "qa-socket", environmentId: "qa-kitchen", wallId: "principal", x: 1200, y: 1300, width: 150, height: 80 }
+        ] } },
         kitchenLayout: { mode: "l", wallView: "principal", sideWallPosition: "derecha", plannerWidth: 3000, plannerHeight: 2400,
           plannerSideWidth: 2400, plannerSideHeight: 2400, modules: [
             { id: "qa-base", name: "Bajo principal QA", wallId: "principal", type: "bajoMesada", x: 200, y: 1500, width: 600, height: 720, depth: 560, contentMode: "doors", doorCount: 1 },
@@ -154,6 +169,166 @@ ReactDOM.createRoot(document.querySelector("#root")).render(React.createElement(
     await page.locator(".program-menu-panel").getByRole("button", { name: "Editor", exact: true }).click();
     const guide = page.getByRole("button", { name: "Entendido", exact: true });
     if (await guide.isVisible()) await guide.click();
+    if (process.env.QA_ISLAND_COUNTER === "1") {
+      const readForm = () => page.evaluate(() => JSON.parse(localStorage.getItem("imperio-v2-ficha-trabajo")));
+      await page.getByRole("button", { name: "Tiradores de toda la cocina", exact: true }).click();
+      const handles = page.locator(".kitchen-global-handles");
+      await handles.locator("select").first().selectOption("push");
+      await handles.getByRole("button", { name: "Aplicar a todos", exact: true }).click();
+      assert.ok((await readForm()).kitchenLayout.modules.every(module => module.handles === "push"));
+      await page.getByRole("button", { name: "Crear isla", exact: true }).click();
+      await page.getByRole("button", { name: "Agregar otro módulo de isla", exact: true }).click();
+      await page.getByRole("button", { name: "Agregar desayunador", exact: true }).click();
+      const plant = page.locator(".island-position-panel");
+      await plant.locator("summary").click();
+      assert.equal(await plant.evaluate(el => el.open), false);
+      await page.getByRole("button", { name: "Ubicar isla en planta", exact: true }).click();
+      await plant.locator("svg").waitFor();
+      assert.equal(await plant.evaluate(el => el.open), true);
+      const roomDepth = plant.getByLabel("Profundidad total del ambiente (mm)", { exact: true });
+      await roomDepth.fill("3000");
+      await roomDepth.press("Enter");
+      const frontGap = plant.getByLabel("Separación frontal (mm)", { exact: true });
+      await frontGap.fill("9000");
+      await plant.getByRole("button", { name: "Aplicar ubicación", exact: true }).click();
+      assert.ok((await plant.getByRole("status").allTextContents()).some(text => text.includes("separación frontal posible")));
+      await frontGap.fill("1100");
+      await plant.getByRole("button", { name: "Aplicar ubicación", exact: true }).click();
+      const layout = (await readForm()).kitchenLayout;
+      assert.equal(layout.islandRoomDepth, 3000);
+      assert.equal(layout.islandFrontGap, 1100);
+      const islandFootprint = plant.getByRole("button", { name: "Isla 1", exact: true });
+      const oldBar = layout.modules.find(module => module.type === "desayunador").floorPosition;
+      const oldIsland = layout.modules.find(module => module.name === "Isla 1").floorPosition;
+      await islandFootprint.scrollIntoViewIfNeeded();
+      const footprint = await islandFootprint.boundingBox();
+      const fx = footprint.x + footprint.width / 2, fy = footprint.y + footprint.height / 2;
+      await page.mouse.move(fx, fy);
+      await page.mouse.down();
+      await page.mouse.move(fx, fy + 18, { steps: 5 });
+      await page.mouse.up();
+      const moved = (await readForm()).kitchenLayout;
+      assert.ok(moved.modules.find(module => module.name === "Isla 1").floorPosition.z > oldIsland.z);
+      assert.deepEqual(moved.modules.find(module => module.type === "desayunador").floorPosition, oldBar);
+      const exactDepth = plant.getByLabel("Mueble desde la pared principal (mm)", { exact: true });
+      await exactDepth.fill("1500");
+      await exactDepth.press("Enter");
+      assert.equal((await readForm()).kitchenLayout.modules.find(module => module.name === "Isla 1").floorPosition.z, 1500);
+      assert.equal(layout.modules.filter(module => module.wallId === "island").length, 3);
+      assert.equal(await page.getByLabel("Ancho disponible para la isla").inputValue(), "3000");
+      await page.getByText("Mesada y bacha", { exact: true }).click();
+      const counter = page.locator(".kitchen-counter-fields");
+      await counter.getByRole("button", { name: "Mesada de referencia", exact: true }).click();
+      await counter.getByRole("button", { name: "Bacha", exact: true }).click();
+      await counter.getByRole("button", { name: "Anafe embutido", exact: true }).click();
+      await counter.getByRole("button", { name: "Intercambiar bacha y anafe", exact: true }).click();
+      const sink = counter.locator(".counter-fixture-sink");
+      const hob = counter.locator(".counter-fixture-hob");
+      assert.ok((await sink.boundingBox()).x > (await hob.boundingBox()).x);
+      await sink.scrollIntoViewIfNeeded();
+      const rect = await sink.boundingBox();
+      const before = (await readForm()).kitchenLayout.counters.island.sinkX;
+      await page.mouse.move(rect.x + rect.width * .75, rect.y + rect.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(rect.x + rect.width * .75 + 10, rect.y + rect.height / 2, { steps: 5 });
+      await page.mouse.up();
+      assert.ok((await readForm()).kitchenLayout.counters.island.sinkX > before);
+      await page.locator('button[data-guide="room-view"]').click();
+      const scope = page.locator("label").filter({ hasText: /^Ver en 3D/ }).locator("select");
+      await page.getByRole("button", { name: "Medidas", exact: true }).click();
+      const scene = page.locator(".room-model-preview canvas");
+      for (const [value, count] of [["principal", 1], ["island", 3], ["all", 5]]) {
+        await scope.selectOption(value);
+        await page.waitForTimeout(650);
+        assert.equal(await page.locator(".room-dimension-label").count(), count);
+        const shot = await scene.screenshot();
+        assert.ok(shot.length > 1500);
+      }
+      console.log("Tiradores globales, isla ampliada, desayunador, mesada y filtro 3D OK");
+      await page.close();
+      return;
+    }
+    if (process.env.QA_HOOD === "1") {
+      const add = page.locator("#kitchen-add-panel");
+      const picker = add.locator("select");
+      for (const [id, label] of [["hood", "Campana extractora"], ["hood-upper", "Alacena sobre campana"]]) {
+        await picker.selectOption(id);
+        await add.getByRole("button", { name: "Agregar mueble", exact: true }).click();
+        await page.locator(".kitchen-module-block.selected").filter({ hasText: label }).waitFor();
+      }
+      const hood = await page.locator(".module-type-campana").boundingBox();
+      const upper = await page.locator(".module-type-alacena.selected").boundingBox();
+      assert.ok(Math.abs(upper.y + upper.height - hood.y) < 3);
+      await page.locator('button[data-guide="room-view"]').click();
+      const scene = page.locator(".room-model-preview canvas");
+      const before = await scene.screenshot();
+      await page.getByRole("button", { name: "Electrodomésticos", exact: true }).click();
+      assert.notDeepEqual(await scene.screenshot(), before);
+      console.log("Campana y alacena: ubicacion inicial y visibilidad 3D OK");
+      await page.close();
+      return;
+    }
+    if (process.env.QA_SPECIAL_MODULES === "1") {
+      const blocks = page.locator(".kitchen-module-block");
+      await blocks.filter({ hasText: "Bajo principal QA" }).click();
+      await page.getByRole("button", { name: "Duplicar", exact: true }).click();
+      await blocks.filter({ hasText: "Bajo principal QA (copia)" }).waitFor();
+      const drawing = page.locator(".kitchen-canvas");
+      const initialWidth = (await drawing.boundingBox()).width;
+      await page.getByRole("button", { name: "Alejar plano" }).click();
+      assert.ok((await drawing.boundingBox()).width < initialWidth);
+      const add = page.locator("#kitchen-add-panel");
+      await add.locator("select").selectOption("base-bin");
+      await add.getByRole("button", { name: "Agregar mueble", exact: true }).click();
+      await blocks.filter({ hasText: "Bajo portacesto" }).waitFor();
+      await add.locator("select").selectOption("fridge");
+      await add.getByRole("button", { name: "Agregar mueble", exact: true }).click();
+      await blocks.filter({ hasText: "Cubre heladera" }).waitFor();
+      await page.locator('button[data-guide="room-view"]').click();
+      const scene = page.locator(".room-model-preview canvas");
+      const before = await scene.screenshot();
+      await page.getByRole("button", { name: "Electrodomésticos", exact: true }).click();
+      assert.notDeepEqual(await scene.screenshot(), before);
+      await page.getByRole("button", { name: "Abrir puertas y cajones" }).click();
+      await page.waitForTimeout(550);
+      assert.notDeepEqual(await scene.screenshot(), before);
+      console.log("Editor real: duplicar, zoom, nuevos modulos y electrodomesticos OK");
+      await page.close();
+      return;
+    }
+    if (process.env.QA_KITCHEN_DIMENSIONS === "1") {
+      const marker = page.getByRole("button", { name: "Toma corriente", exact: true });
+      assert.equal(await marker.textContent(), "");
+      await marker.hover();
+      assert.match(await marker.evaluate(el => getComputedStyle(el, "::after").content), /Toma corriente/);
+      await marker.scrollIntoViewIfNeeded();
+      const rect = await marker.boundingBox();
+      await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(rect.x + rect.width / 2 + 32, rect.y + rect.height / 2, { steps: 6 });
+      await page.mouse.up();
+      const position = page.getByLabel("Desde la izquierda (mm)", { exact: true });
+      assert.ok(Number(await position.inputValue()) > 1200);
+      await position.fill("1300");
+      await position.press("Enter");
+      assert.equal(await position.inputValue(), "1300");
+      const measures = page.locator(".kitchen-position-fields");
+      const beforeWidth = (await marker.boundingBox()).width;
+      const width = measures.getByLabel("Ancho (mm)", { exact: true });
+      await width.fill("210");
+      await width.press("Enter");
+      assert.equal(await width.inputValue(), "210");
+      assert.ok((await marker.boundingBox()).width > beforeWidth);
+      assert.equal(await position.inputValue(), "1300");
+      await page.locator('button[data-guide="room-view"]').click();
+      await page.getByRole("button", { name: "Medidas", exact: true }).click();
+      const dimension = page.locator(".room-dimension-label").filter({ hasText: "600 × 720 × 560 mm" }).first();
+      await dimension.waitFor();
+      assert.match(await dimension.getAttribute("style"), /left: [\d.]+%/);
+      await page.close();
+      console.log("Editor real: arrastre del toma, posicion exacta y medidas 3D OK");
+      return;
+    }
     if (process.env.QA_BASE_DRAWERS === "1") {
       await page.locator(".kitchen-module-block").filter({ hasText: "Bajo principal QA" }).click();
       const inspector = page.locator("#kitchen-properties");
@@ -167,8 +342,14 @@ ReactDOM.createRoot(document.querySelector("#root")).render(React.createElement(
       const pulls = inspector.locator("label").filter({ hasText: /^Tirador/ }).locator("select");
       await pulls.selectOption("none");
       assert.equal(await pulls.inputValue(), "none");
+      await inspector.getByRole("button", { name: "2 grandes", exact: true }).click();
+      await inspector.getByRole("button", { name: "Cubiertero oculto", exact: true }).click();
+      assert.equal(await page.locator(".kitchen-module-block.selected .module-drawer-stack i").count(), 2);
       await inspector.getByRole("button", { name: "Luces", exact: true }).click();
       assert.ok(await inspector.locator("#kitchen-lighting").isVisible());
+      await page.getByText("Mesada y bacha", { exact: true }).click();
+      await page.getByRole("button", { name: "Mesada de referencia", exact: true }).click();
+      await page.getByRole("button", { name: "Bacha", exact: true }).click();
       await page.locator('button[data-guide="room-view"]').click();
       const viewer = page.locator(".room-model-preview");
       const scene = viewer.locator("canvas");

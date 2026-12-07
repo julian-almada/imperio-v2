@@ -11,6 +11,7 @@ export function fittingGuideLength(drawerDepth) {
 
 export function findCabinetOpeningConflicts(modules, { roomDepth = Infinity, layout } = {}) {
   const conflicts = [];
+  const island = layout && kitchenIslandPlacement(layout, modules);
   function footprint(wall, x, width, z, depth) {
     if (wall === "lateral") {
       return layout.sideWallPosition === "izquierda"
@@ -18,9 +19,7 @@ export function findCabinetOpeningConflicts(modules, { roomDepth = Infinity, lay
         : { x: layout.plannerWidth - z - depth, z: x, width: depth, depth: width };
     }
     if (wall === "island") {
-      const roomSpan = layout.mode === "lineal" ? 2400 : layout.plannerSideWidth;
-      return { x: x + Math.max(0, (layout.plannerWidth - layout.islandWidth) / 2) + Number(layout.islandOffsetX || 0),
-        z: z + roomSpan / 2 + Number(layout.islandOffsetZ || 0), width, depth };
+      return { x: x + island.x - island.start, z: z + island.z, width, depth };
     }
     return { x, z, width, depth };
   }

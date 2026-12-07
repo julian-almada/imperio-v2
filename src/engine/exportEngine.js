@@ -140,14 +140,35 @@ function buildGeneralProjectSvgs({ form, projectNumber, materials }) {
 function buildOptimizationSvgs({ optimization, projectNumber }) {
   return [
     ...rowsToReportPages("Optimizacion piezas 18mm", optimizationRows(optimization?.pieces, "Piezas 18mm"), projectNumber),
+    ...(optimization?.pieces?.groups || []).flatMap(group => group.boards.map(board => boardCutSvg(group.color, board, projectNumber))),
     ...rowsToReportPages("Optimizacion fondos 3mm", optimizationRows(optimization?.backs, "Fondos 3mm"), projectNumber)
   ];
+}
+
+function boardCutSvg(color, board, projectNumber) {
+  const scale = .235;
+  const x = 36, y = 96;
+  const pieces = board.placements.map((piece, index) => {
+    const px = x + (piece.x + 15) * scale, py = y + (piece.y + 15) * scale;
+    const w = piece.length * scale, h = piece.width * scale;
+    const label = w >= 62 ? `${index + 1} · ${piece.length} × ${piece.width}` : String(index + 1);
+    return `<rect x="${px}" y="${py}" width="${w}" height="${h}" fill="#edf1ee" stroke="#222" stroke-width=".65"/>
+      ${w >= 12 && h >= 9 ? `<text x="${px + 2}" y="${py + 7}" font-size="6">${escapeXml(label)}</text>` : ""}`;
+  }).join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="570" viewBox="0 0 720 570">
+    <rect width="720" height="570" fill="#fff"/>
+    <text x="36" y="40" font-size="18">Plano de corte - placa ${board.number}</text>
+    <text x="36" y="66" font-size="11">${escapeXml(color)} · Proyecto ${projectNumber} · 2730 × 1830 mm</text>
+    <rect x="${x}" y="${y}" width="${2730 * scale}" height="${1830 * scale}" fill="#fff" stroke="#111"/>
+    ${pieces}
+    <text x="36" y="550" font-size="9">Distribucion orientativa. Confirmar escuadrado y ancho de sierra antes de cortar.</text>
+  </svg>`;
 }
 
 function buildPieceListSvgs({ materials, projectNumber }) {
   return [
     ...rowsToReportPages("Lista de piezas melamina 18mm", melamineOrderRows(materials?.pieces || []), projectNumber),
-    ...rowsToReportPages("Lista de fondos 3mm", materialRows(materials?.backs || []), projectNumber),
+    ...rowsToReportPages("Lista de fondos 3mm", materialRows(groupOrderPieces(materials?.backs || [])), projectNumber),
     ...rowsToReportPages("Lista de filo / tapacanto", materialRows(materials?.edgeBanding || []), projectNumber),
     ...rowsToReportPages("Lista de herrajes e insumos", hardwareRows(materials?.hardware || []), projectNumber)
   ];
@@ -264,15 +285,16 @@ function groupPiecesByMaterial(items = []) {
     .filter(item => isNumber(item.length) && isNumber(item.width))
     .forEach(item => {
       const color = item.color || "Blanco - Aglomerado 18mm";
-      const material = item.thickness ? `${color} · ${item.thickness} mm` : color;
-      const key = material.toLowerCase();
+      const thickness = Number(item.thickness) || 18;
+      const material = thickness === 18 ? color : `${color} · ${thickness} mm`;
+      const key = `${color.trim().toLowerCase()}|${thickness}`;
       if (!groups.has(key)) groups.set(key, { material, items: [] });
       groups.get(key).items.push(item);
     });
   return [...groups.values()];
 }
 
-function groupOrderPieces(items = []) {
+export function groupOrderPieces(items = []) {
   const groups = new Map();
   items
     .filter(item => isNumber(item.length) && isNumber(item.width))
@@ -284,7 +306,7 @@ function groupOrderPieces(items = []) {
         Number(item.length),
         Number(item.width),
         item.color || "Blanco - Aglomerado 18mm",
-        item.thickness || "",
+        Number(item.thickness) || 18,
         grainAxis(item),
         edge.join("|"),
         item.frontEdgeColor || "",
@@ -404,7 +426,7 @@ function cutListXlsx(items = [], projectNumber) {
   const rows = [
     ["Proyecto", projectNumber, "", "", "", ""],
     ["Etiqueta", "Largo", "Ancho", "Cantidad", "Material", "Veta"],
-    ...items
+    ...groupOrderPieces(items)
       .filter(item => isNumber(item.length) && isNumber(item.width))
       .map(item => [
         item.item || "",

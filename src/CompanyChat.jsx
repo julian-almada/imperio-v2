@@ -8,6 +8,7 @@ export default function CompanyChat({ client, user }) {
   const [teams, setTeams] = useState([]);
   const [team, setTeam] = useState("");
   const [members, setMembers] = useState([]);
+  const [loadingMembers, setLoadingMembers] = useState(false);
   const [recipient, setRecipient] = useState(null);
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState("");
@@ -20,19 +21,24 @@ export default function CompanyChat({ client, user }) {
   useEffect(() => {
     if (!open) return;
     let active = true;
+    setLoadingMembers(true);
+    setError("");
     api.memberships(user.id).then(data => {
       if (!active) return;
       setTeams(data);
       setTeam(current => data.some(item => item.company_id === current) ? current : data[0]?.company_id || "");
-    }).catch(err => { if (active) setError(err.message); });
+      if (!data.length) setLoadingMembers(false);
+    }).catch(err => { if (active) { setError(err.message); setLoadingMembers(false); } });
     return () => { active = false; };
   }, [api, open, user.id]);
 
   useEffect(() => {
     if (!open || !team) return;
     let active = true;
+    setLoadingMembers(true);
     api.members(team).then(data => { if (active) setMembers(data.filter(item => item.user_id !== user.id)); })
-      .catch(err => { if (active) setError(err.message); });
+      .catch(err => { if (active) setError(err.message); })
+      .finally(() => { if (active) setLoadingMembers(false); });
     return () => { active = false; };
   }, [api, open, team, user.id]);
 
@@ -105,7 +111,8 @@ export default function CompanyChat({ client, user }) {
       </> : <>
         {teams.length > 1 && <label>Empresa<select value={team} onChange={event => { setMembers([]); setTeam(event.target.value); }}>{teams.map(item => <option key={item.company_id} value={item.company_id}>{item.imperio_v2_companies?.name}</option>)}</select></label>}
         <ul className="company-chat-members">{members.map(member => <li key={member.user_id}><button type="button" className="secondary" onClick={() => selectRecipient(member)}>{member.display_name}</button></li>)}</ul>
-        {!members.length && !error && <p>No hay integrantes disponibles.</p>}
+        {loadingMembers && <p role="status">Cargando integrantes...</p>}
+        {!loadingMembers && !members.length && !error && <p>{team ? "No hay otros integrantes en esta empresa." : "Tu cuenta no pertenece a una empresa."}</p>}
       </>}
     </div>}
   </section>;

@@ -3,7 +3,7 @@ import test from "node:test";
 import { calculateMaterialsFromForm } from "../src/engine/materialEngine.js";
 import { findMountingHoleConflicts, generatePiecePlans } from "../src/engine/planEngine.js";
 import { calculateBoardOptimization } from "../src/engine/optimizationEngine.js";
-import { createProjectPackageBlob } from "../src/engine/exportEngine.js";
+import { createProjectPackageBlob, groupOrderPieces } from "../src/engine/exportEngine.js";
 import { readProjectBackup } from "../src/engine/projectImport.js";
 import { readPhotoAlignment, withPhotoAlignments } from "../src/engine/surveyPhotos.js";
 import { blindCornerRun, kitchenCornerOverlap, splitKitchenDoorModule, widestKitchenRun } from "../src/engine/kitchenDoors.js";
@@ -13,7 +13,163 @@ import { findCabinetOpeningConflicts } from "../src/engine/mountingHardware.js";
 import { doorPanelDimensions } from "../src/engine/doorHandle.js";
 import { alignFreePanel } from "../src/engine/freeFurniture.js";
 import ottimoTemplate from "../src/engine/ottimoTemplate.generated.js";
-import { findProductForMaterial } from "../src/engine/priceEngine.js";
+import { findProductForMaterial, parsePrice, priceProductsFromRows } from "../src/engine/priceEngine.js";
+
+test("kitchen plans introduce each cabinet before its parts while cutting lists add identical boards", () => {
+  const lower = { id: "base", name: "Bajo pileta", type: "bajoMesada", width: 600, height: 720,
+    depth: 570, contentMode: "doors", doorCount: 1, shelves: 1 };
+  const form = { selectedFurnitureType: "cocina", furniture: { type: "Desayunador" },
+    kitchenLayout: { modules: [lower, { ...lower, id: "other", name: "Bajo vajilla", x: 600 }] } };
+  const materials = calculateMaterialsFromForm(form);
+  const plans = generatePiecePlans(form, materials);
+  assert.equal(plans[0].project, "Cocina");
+  assert.equal(new Set(plans.map(plan => plan.id)).size, plans.length);
+  for (const [id, name] of [["base", "Bajo pileta"], ["other", "Bajo vajilla"]]) {
+    const section = plans.filter(plan => plan.sourceModuleId === id);
+    assert.equal(section[0].kind, "kitchen-front-plan");
+    assert.equal(section[0].length, 600);
+    assert.ok(section.length > 1);
+    assert.ok(section.every((plan, index) => plan.project === name && plan.number === section[0].number + index));
+    assert.equal(section.filter(plan => plan.kind === "side").reduce((count, plan) => count + plan.quantity, 0), 2);
+  }
+  const board = { item: "Estante", length: 560, width: 500, quantity: 2, color: "Blanco" };
+  assert.deepEqual(groupOrderPieces([board, { ...board, quantity: 1 }, { ...board, color: "Roble" }])
+    .map(item => [item.color, item.quantity]), [["Blanco", 3], ["Roble", 2]]);
+});
+
+test("supplier price lists reconcile shifted headers without importing page metadata", () => {
+  const row = cells => new Map(Object.entries(cells).map(([col, value]) => [col, {
+    value: String(value), numeric: typeof value === "number"
+  }]));
+  const header = row({ A: "Código", B: "Los precios incluyen IVA", C: "Descripción", L: "Precio" });
+  const products = priceProductsFromRows([
+    header,
+    row({ A: "ALC" }),
+    row({ A: "ALCESC40X40", B: "Escuadra 40x40 (x 20 un)", K: 2141.42 }),
+    row({ A: "ALCESC50X50", B: "Escuadra 50x50 (x 20 un)", K: 2727.45 }),
+    row({ A: 46328, L: 93 }),
+    header,
+    row({ A: "ALCMB160", B: "Manija barral", K: 1779.14 })
+  ]);
+  assert.deepEqual(products.map(({ codigo, precio }) => [codigo, precio]),
+    [["ALCESC40X40", 2141.42], ["ALCESC50X50", 2727.45], ["ALCMB160", 1779.14]]);
+  const standard = priceProductsFromRows([
+    row({ B: "SKU", D: "Producto", H: "Precio mayorista", J: "Precio final" }),
+    row({ B: "A1", D: "Producto de prueba", H: 80, J: 100 })
+  ]);
+  assert.equal(standard[0].precio, 100);
+});
+import { resizeSurveyRect, surveyPosition, surveyRect } from "../src/engine/siteSurvey.js";
+
+test("resizing an installation keeps its bottom-left anchor and limits it to the wall", () => {
+  const wall = { width: 1000, height: 2000 };
+  const rect = { x: 700, y: 1200, width: 100, height: 80, depth: 40 };
+  const wider = resizeSurveyRect(rect, "width", 500, wall);
+  assert.equal(wider.width, 300);
+  const taller = resizeSurveyRect(wider, "height", 200, wall);
+  assert.equal(taller.x, rect.x);
+  assert.equal(taller.y + taller.height, rect.y + rect.height);
+  const reference = { fromTop: true, fromRight: true };
+  const saved = { ...reference, ...surveyPosition(reference, taller, wall), width: taller.width, height: taller.height, depth: taller.depth };
+  assert.deepEqual(surveyRect(saved, wall), { ...taller, margin: 20 });
+});
+
+test("moving a survey mark keeps its original measurement origins and reaches the kitchen plan", () => {
+  const wall = { width: 3000, height: 2400 };
+  const point = { id: "socket", environmentId: "kitchen", wallId: "principal", fromRight: true, fromTop: true,
+    x: 600, y: 1200, width: 150, height: 80 };
+  const rect = surveyRect(point, wall);
+  const moved = { ...point, ...surveyPosition(point, { ...rect, x: 900, y: 1400 }, wall) };
+  assert.deepEqual([moved.x, moved.y], [1950, 1400]);
+  const form = { selectedFurnitureType: "cocina", environments: [{ id: "kitchen" }],
+    kitchenLayout: { plannerWidth: 3000, plannerHeight: 2400 },
+    installations: { tomaCorriente: { active: true, points: [moved] } } };
+  const [plan] = generatePiecePlans(form, calculateMaterialsFromForm(form));
+  assert.deepEqual(plan.surveyZones[0].rect, surveyRect(moved, wall));
+});
+
+test("the oven tower can use lateral hinges for the upper door without mounting holes in the roof", () => {
+  const form = { selectedFurnitureType: "portaHorno", furniture: { width: 600, doorCount: 1, contentMode: "doors",
+    ovenUpperOpening: "side", ovenUpperSwing: "right" } };
+  const materials = calculateMaterialsFromForm(form);
+  assert.equal(materials.pieces.find(piece => piece.item.startsWith("Lateral porta horno")).width, 570);
+  assert.ok(!materials.hardware.some(piece => piece.item === "Brazo amortiguador"));
+  const plans = generatePiecePlans(form, materials);
+  assert.ok(!plans.find(plan => plan.title === "Techo").operations.some(op => /bisagra/i.test(op.label)));
+  assert.equal(plans.find(plan => /Lateral porta horno derecho/.test(plan.title)).operations
+    .filter(op => /Base bisagra superior/.test(op.label) && op.y > 1270).length, 4);
+  assert.ok(plans.find(plan => /Puerta superior batiente.*derecha/.test(plan.title)).operations.some(op => /cazoleta/i.test(op.label)));
+});
+
+test("catalog prices preserve Excel decimals and accept supplier currency formatting", () => {
+  assert.equal(parsePrice("145552.58", true), 145552.58);
+  assert.equal(parsePrice("$* 145.552,58"), 145552.58);
+  assert.equal(parsePrice("#N/D"), 0);
+});
+
+test("a hidden cutlery drawer adds a set of runners but not a decorative front", () => {
+  const furniture = { type: "bajoMesada", width: 600, height: 720, depth: 570, drawerLarge: 2,
+    drawerSmall: 0, contentMode: "drawers", hiddenCutlery: true };
+  const form = { selectedFurnitureType: "bajoMesada", furniture };
+  const materials = calculateMaterialsFromForm(form);
+  assert.equal(materials.pieces.find(piece => piece.item === "Frente cajon grande").quantity, 2);
+  assert.ok(!materials.pieces.some(piece => piece.item === "Frente cajon chico"));
+  assert.equal(materials.hardware.find(item => /Guias telescopicas/.test(item.item)).quantity, 3);
+  const plans = generatePiecePlans(form, materials);
+  assert.equal(plans.find(plan => plan.cabinetMount?.guideLevels).cabinetMount.guideLevels.length, 3);
+});
+
+test("range hood is a reference and the upper cabinet keeps its normal cut list", () => {
+  const hood = { id: "hood", type: "campana", width: 600, height: 150, depth: 480 };
+  const cabinet = { id: "upper", type: "alacena", modelId: "hood-upper", width: 600, height: 400, depth: 330,
+    contentMode: "doors", doorCount: 1, shelves: 0 };
+  const form = { selectedFurnitureType: "cocina", kitchenLayout: { modules: [hood, cabinet] } };
+  const materials = calculateMaterialsFromForm(form);
+  assert.deepEqual(calculateMaterialsFromForm({ ...form, kitchenLayout: { modules: [cabinet, hood] } }),
+    calculateMaterialsFromForm({ ...form, kitchenLayout: { modules: [cabinet] } }));
+  assert.ok(materials.pieces.every(piece => piece.sources.every(source => source.sourceModuleId === cabinet.id)));
+  assert.ok(materials.pieces.some(piece => /Puerta/.test(piece.item)));
+  assert.equal(generatePiecePlans(form, materials)[0].modules.find(module => module.id === hood.id).type, "campana");
+});
+
+test("special pullouts cut one full-height front and only 100 mm tray sides", () => {
+  for (const [modelId, trays, name] of [["base-bin", 1, "Frente portacesto"], ["base-spice", 2, "Frente especiero"]]) {
+    const module = { id: modelId, type: "bajoMesada", width: 450, height: 720, depth: 570, modelId,
+      contentMode: "drawers", drawerLarge: 1, handles: "manija" };
+    const form = { selectedFurnitureType: "cocina", kitchenLayout: { modules: [module] } };
+    const materials = calculateMaterialsFromForm(form);
+    const front = materials.pieces.find(piece => piece.item === name);
+    assert.deepEqual([front.length, front.width, front.quantity], [444, 714, 1]);
+    assert.equal(materials.pieces.find(piece => piece.item === "Lateral cajon chico").quantity, trays * 2);
+    assert.equal(materials.pieces.find(piece => piece.item === "Lateral cajon chico").length, 100);
+    assert.equal(materials.hardware.find(piece => /^Guias/.test(piece.item)).quantity, 1);
+    assert.equal(generatePiecePlans(form, materials)[0].modules[0].drawerFronts.length, 1);
+  }
+});
+
+test("fridge surround has a 700 mm clear width and a hob base has a full-depth fixed shelf", () => {
+  const fridge = calculateMaterialsFromForm({ selectedFurnitureType: "cubreHeladera", furniture: {} });
+  assert.equal(fridge.pieces.find(piece => piece.item === "Techo").length, 700);
+  assert.equal(fridge.pieces.find(piece => /Travesano trasero/.test(piece.item)).quantity, 4);
+  assert.equal(fridge.hardware.find(piece => piece.item === "Regaton 20 mm").quantity, 4);
+  assert.ok(!fridge.pieces.some(piece => piece.item === "Piso"));
+  const hob = calculateMaterialsFromForm({ selectedFurnitureType: "bajoMesada", furniture: { modelId: "base-hob", hobCover: true } });
+  assert.equal(hob.pieces.find(piece => piece.item === "Estante fijo porta anafe").width, 570);
+  assert.equal(hob.pieces.find(piece => piece.item === "Tapa de acceso porta anafe").width, 20);
+});
+
+test("the OTTIMO order groups matching plates with implicit or explicit 18 mm", async () => {
+  const part = { item: "Lateral terminal", length: 720, width: 570, color: "Blanco - Aglomerado 18mm", quantity: 2 };
+  const materials = { pieces: [part, { ...part, thickness: 18 }] };
+  const blob = await createProjectPackageBlob({ form: { projectNumber: "0042" }, materials,
+    optimization: calculateBoardOptimization(materials) });
+  const files = storedZipEntries(Buffer.from(await blob.arrayBuffer()));
+  const book = [...files].find(([name]) => name.endsWith("/pedido-de-placas-ottimo.xlsx"))?.[1];
+  assert.ok(book);
+  const sheet = storedZipEntries(book).get("xl/worksheets/sheet1.xml").toString();
+  assert.equal((sheet.match(/Lateral terminal/g) || []).length, 1);
+  assert.match(sheet, /<c r="E6"[^>]*><v>4<\/v>/);
+});
 import { baseDrawerLayout } from "../src/engine/baseDrawers.js";
 
 test("base drawer presets resize fronts and align the plans, guide holes and hardware", () => {
@@ -41,6 +197,20 @@ test("base drawer presets resize fronts and align the plans, guide holes and har
   }
 });
 
+test("two 1200 mm folding cabinets survive a project ZIP round trip without splitting", async () => {
+  const cabinet = { id: "fold-a", type: "alacena", width: 1200, height: 600, depth: 330,
+    x: 0, y: 200, contentMode: "doors", doorCount: 1, doorOpening: "folding" };
+  const form = { projectNumber: "47", selectedFurnitureType: "cocina",
+    kitchenLayout: { modules: [cabinet, { ...cabinet, id: "fold-b", x: 1200 }] } };
+  const materials = calculateMaterialsFromForm(form);
+  const plans = generatePiecePlans(form, materials);
+  const backup = await createProjectPackageBlob({ form, materials, plans });
+  const restored = await readProjectBackup({ name: "proyecto.zip", arrayBuffer: () => backup.arrayBuffer() });
+  assert.deepEqual(restored.form.kitchenLayout.modules, form.kitchenLayout.modules);
+  assert.deepEqual(generatePiecePlans(restored.form, calculateMaterialsFromForm(restored.form))[0].modules
+    .map(({ id, width, folding }) => [id, width, folding]), [["fold-a", 1200, true], ["fold-b", 1200, true]]);
+});
+
 test("folding Alce fronts have two cut pieces and one kit without unconfirmed drill locations", () => {
   const module = { id: "alce", type: "alacena", wallId: "principal", width: 600, height: 600, depth: 330,
     x: 0, y: 0, contentMode: "doors", doorCount: 1, doorOpening: "folding", handles: "manijon" };
@@ -58,7 +228,8 @@ test("folding Alce fronts have two cut pieces and one kit without unconfirmed dr
     assert.equal(plans.filter(plan => /Puerta plegable/.test(plan.title)).length, 2);
     assert.ok(!plans.some(plan => plan.operations.some(operation => /bisagra|cazoleta/i.test(operation.label))));
   }
-  assert.equal(splitKitchenDoorModule({ ...module, width: 1200, doorCount: 2 }).length, 2);
+  assert.equal(splitKitchenDoorModule({ ...module, width: 1200, doorCount: 2 }).length, 1);
+  assert.equal(splitKitchenDoorModule({ ...module, doorOpening: "swing", width: 1200, doorCount: 1 }).length, 2);
 });
 
 test("OTTIMO export preserves the original workbook parts and fills only its 16 order rows", async () => {
@@ -164,7 +335,7 @@ test("drawer edge profiles reduce only the front panel height and follow the ful
   }
   assert.deepEqual(profile.backs, normal.backs);
   const hardware = profile.hardware.find(row => row.item === "Manijon");
-  assert.deepEqual([hardware.length, hardware.quantity], [555, 2]);
+  assert.deepEqual([hardware.length, hardware.quantity], [594, 2]);
 });
 
 test("edge profile consumes 30 mm of the door plate at the handle edge", () => {
@@ -293,8 +464,115 @@ test("under-cabinet LED spans adjacent cabinets and only notches shared sides", 
   const broken = calculateMaterialsFromForm({ ...form, kitchenLayout: { modules: modules.map((m, i) => i === 1 ? { ...m, y: 301 } : m) } });
   assert.equal(broken.hardware.filter(row => row.item === "Tira LED inferior").reduce((n, row) => n + row.quantity, 0), 3);
 });
-import { kitchenIslandPlacement, surveyFixtureParts } from "../src/engine/kitchenRoom.js";
+import { counterFixtureRect, islandCounterDepth, islandCounterEdges, islandCounterOffset, islandFloorBounds, islandSinkRuns, kitchenFloorRect, kitchenIslandPlacement, kitchenRenderScope, moveBreakfastToIslandSide, moveKitchenFloorRect, surveyFixtureParts } from "../src/engine/kitchenRoom.js";
+
+test("the island and breakfast support retain independent floor coordinates", () => {
+  const layout = { mode: "lineal", plannerWidth: 3000, roomDepth: 2700, islandFrontGap: 800 };
+  const island = { type: "isla", wallId: "island", x: 0, width: 600, depth: 570 };
+  const bar = { type: "desayunador", wallId: "island", x: 600, width: 900, depth: 570 };
+  const placement = kitchenIslandPlacement(layout, [island, bar]);
+  const original = kitchenFloorRect(layout, island, placement);
+  const moved = { ...bar, floorPosition: moveKitchenFloorRect(kitchenFloorRect(layout, bar, placement), 2400, 1600, placement) };
+  assert.deepEqual(moved.floorPosition, { x: 2100, z: 1600 });
+  assert.deepEqual(kitchenFloorRect(layout, island, placement), original);
+  assert.deepEqual(islandFloorBounds(layout, [island, moved], placement), { x: 750, z: 800, width: 2250, depth: 1370 });
+});
+
+test("all kitchen render views keep the full floor and filter walls and furniture separately", () => {
+  const layout = { mode: "l", plannerWidth: 3600, plannerSideWidth: 3100, includeIsland: false };
+  const modules = [{ id: "base" }, { id: "side", wallId: "lateral" },
+    { id: "island", wallId: "island", type: "isla" }, { id: "bar", wallId: "island", type: "desayunador" }];
+  for (const [scope, walls, ids] of [
+    ["all", ["principal", "lateral"], ["base", "side", "island", "bar"]],
+    ["principal", ["principal"], ["base"]],
+    ["island", [], ["island", "bar"]]
+  ]) {
+    const view = kitchenRenderScope(layout, modules, scope);
+    assert.deepEqual(view.walls, walls);
+    assert.deepEqual(view.modules.map(module => module.id), ids);
+    assert.deepEqual(view.floor, { width: 3600, depth: 3100 });
+  }
+});
+
+test("L-shaped kitchens can set room depth independently and the island stays in front of the bases", () => {
+  const layout = { mode: "l", plannerWidth: 3000, plannerSideWidth: 1100, islandFrom: "wall", islandFrontGap: 10 };
+  const modules = [{ type: "bajoMesada", zone: "base", width: 2600, depth: 570, contentMode: "doors" },
+    { type: "isla", wallId: "island", x: 0, width: 1200, depth: 570 }];
+  const tooShort = kitchenIslandPlacement(layout, modules);
+  assert.equal(tooShort.fits, false);
+  assert.equal(tooShort.z, 588.5);
+  const room = { ...layout, islandRoomDepth: 3000, islandFrom: "bases", islandFrontGap: 900 };
+  const expanded = kitchenIslandPlacement(room, modules);
+  assert.equal(expanded.fits, true);
+  assert.equal(expanded.gap, 900);
+  assert.equal(expanded.z, 1488.5);
+  assert.equal(kitchenRenderScope(room, modules).floor.depth, 3000);
+});
+import { breakfastGeometry } from "../src/engine/baseCabinet.js";
+
+test("island counter flies 20 mm past the active doors and stays flush on the other side", () => {
+  for (const [islandAccess, depth, start] of [["front", 608.5, 0], ["rear", 608.5, -38.5], ["both", 647, -38.5]]) {
+    const edges = islandCounterEdges([{ type: "isla", depth: 570, islandAccess }]);
+    assert.equal(islandCounterDepth(edges, { depth: 600 }), depth);
+    assert.equal(islandCounterDepth(edges, { depth: 700, depthMode: "manual" }), 700);
+    assert.equal(islandCounterOffset(edges, depth), start);
+  }
+});
+
+test("sink and hob can trade positions without exceeding the counter", () => {
+  const counter = { width: 1800, depth: 650, sink: true, hob: true, sinkX: 1200, hobX: 60, sinkZ: 220 };
+  assert.ok(counterFixtureRect(counter, "sink").x > counterFixtureRect(counter, "hob").x);
+  const sink = counterFixtureRect(counter, "sink");
+  assert.ok(sink.z + sink.d <= 640);
+  assert.equal(counterFixtureRect({ ...counter, hob: false }, "hob"), null);
+});
+
+test("an island breakfast support exports panels but not the reference countertop", () => {
+  const module = { id: "bar", type: "desayunador", wallId: "island", width: 900, height: 820, depth: 570 };
+  const form = { selectedFurnitureType: "cocina", kitchenLayout: { modules: [module], counters: { island: { width: 2000 } } } };
+  const materials = calculateMaterialsFromForm(form);
+  assert.equal(materials.pieces.find(piece => piece.item === "Lateral desayunador").quantity, 2);
+  assert.equal(materials.pieces.find(piece => piece.item === "Lateral desayunador").length, 800);
+  assert.deepEqual(materials.pieces.filter(piece => /Fondo de placa desayunador/.test(piece.item)).map(piece => [piece.length, piece.width]), [[863, 800]]);
+  assert.equal(materials.pieces.find(piece => /Travesaño superior desayunador/.test(piece.item)).quantity, 2);
+  assert.equal(materials.hardware.find(item => /Regaton/.test(item.item)).quantity, 4);
+  assert.equal(breakfastGeometry(module).backZ + 18.5, module.depth - 120);
+  assert.ok(!materials.pieces.some(piece => /mesada/i.test(piece.item)));
+});
+
+test("the breakfast support can move to either end without resizing the island modules", () => {
+  const modules = [{ id: "a", type: "isla", x: 0, width: 600 }, { id: "b", type: "isla", x: 600, width: 700 },
+    { id: "c", type: "desayunador", x: 1300, width: 900 }];
+  const left = moveBreakfastToIslandSide(modules, "c", "left", 3000);
+  assert.deepEqual(left.map(m => [m.x, m.width]), [[900, 600], [1500, 700], [0, 900]]);
+  assert.deepEqual(moveBreakfastToIslandSide(left, "c", "right", 3000), modules);
+  assert.equal(moveBreakfastToIslandSide(modules, "c", "left", 2100), null);
+});
+
+test("island uses the full room width while the sink stays above the island modules", () => {
+  const layout = { plannerWidth: 3600, islandWidth: 2100, includeIsland: true, islandSideGap: 9999, modules: [
+    { id: "bar", type: "desayunador", wallId: "island", x: 0, width: 900, height: 820, depth: 570 },
+    { id: "a", type: "isla", wallId: "island", x: 900, width: 600, height: 720, depth: 570 },
+    { id: "b", type: "isla", wallId: "island", x: 1500, width: 600, height: 720, depth: 570 }
+  ] };
+  const position = kitchenIslandPlacement(layout, layout.modules);
+  assert.deepEqual([position.width, position.span, position.x], [3600, 2100, 1500]);
+  const form = { selectedFurnitureType: "cocina", kitchenLayout: layout };
+  assert.equal(generatePiecePlans(form, calculateMaterialsFromForm(form)).find(plan => plan.wall?.id === "island").length, 3600);
+  const support = islandSinkRuns(layout.modules);
+  const counter = { x: 0, width: 2100, depth: 610, sink: true, sinkX: 200, sinkWidth: 500 };
+  assert.equal(counterFixtureRect(counter, "sink", support).x, 900);
+  assert.equal(counterFixtureRect({ ...counter, sinkX: 1900 }, "sink", support).x, 1590);
+  assert.equal(counterFixtureRect({ ...counter, sinkWidth: 1250 }, "sink", support), null);
+});
 import { resizeKitchenModule, snapKitchenModulePosition } from "../src/engine/kitchenGeometry.js";
+
+test("grounded kitchen bodies reserve 100 mm for legs when dragged or resized", () => {
+  const wall = { width: 3000, height: 2400 };
+  const base = { type: "bajoMesada", x: 0, y: 1500, width: 600, height: 720 };
+  assert.equal(snapKitchenModulePosition({ x: 0, y: 1680 }, base, [], wall).y, 1580);
+  assert.equal(resizeKitchenModule(base, "bottom", 200, [], wall).height, 800);
+});
 
 test("upper pantry and upper armario are distinct lift cabinets and export a project", async () => {
   for (const [type, height] of [["sobreArmario", 500], ["sobreDespensero", 350]]) {
@@ -348,9 +626,9 @@ test("wall cabinets switch to three hangers and a shallow divider at 900 mm", ()
 test("oven tower has separate appliance section and upper lift door; microwave is open", () => {
   const form = { selectedFurnitureType: "portaHorno", furniture: { width: 600, depth: 560, backMount: "inset", shelves: 1 } };
   const materials = calculateMaterialsFromForm(form);
-  assert.equal(materials.pieces.find(piece => piece.item.startsWith("Lateral porta horno")).length, 1900);
+  assert.equal(materials.pieces.find(piece => piece.item.startsWith("Lateral porta horno")).length, 1990);
   assert.equal(materials.pieces.find(piece => piece.item === "Entrepiso porta horno").quantity, 2);
-  assert.equal(materials.pieces.find(piece => piece.item === "Puerta elevable porta horno").width, 624);
+  assert.equal(materials.pieces.find(piece => piece.item === "Puerta elevable porta horno").width, 714);
   assert.equal(materials.pieces.find(piece => piece.item === "Puerta batiente").width, 714);
   assert.ok(materials.pieces.some(piece => piece.item === "Estante superior porta horno"));
   const plans = generatePiecePlans(form, materials);
@@ -656,6 +934,17 @@ test("wide kitchen cabinets become adjacent modules with no leaf wider than 600 
   assert.ok(doors.every(piece => piece.length <= 600));
   const [front] = generatePiecePlans(form, materials);
   assert.deepEqual(front.modules.map(module => module.width), [905, 905]);
+});
+
+test("a manually widened cabinet stays one body in production and in the elevation", () => {
+  const module = { id: "manual", type: "alacena", width: 1500, height: 600, depth: 330,
+    contentMode: "doors", doorCount: 2, keepManualWidth: true };
+  assert.deepEqual(splitKitchenDoorModule(module), [module]);
+  const form = { selectedFurnitureType: "cocina", kitchenLayout: { modules: [module] } };
+  const materials = calculateMaterialsFromForm(form);
+  const [front] = generatePiecePlans(form, materials);
+  assert.deepEqual(front.modules.map(({ id, width }) => [id, width]), [["manual", 1500]]);
+  assert.deepEqual(materials.pieces.filter(piece => piece.item === "Piso").map(piece => [piece.length, piece.quantity]), [[1463, 1]]);
 });
 
 test("corner cabinets keep side drilling and hinge quantities in sync", () => {

@@ -1,4 +1,31 @@
 export const BASE_LEG_HEIGHT = 100;
+export const BREAKFAST_GLIDE_HEIGHT = 20;
+
+export function breakfastGeometry(cabinet, thickness = BOARD.thickness) {
+  const height = Math.max(1, cabinet.height - BREAKFAST_GLIDE_HEIGHT);
+  const span = Math.max(1, cabinet.width - thickness * 2);
+  const backZ = Math.max(0, cabinet.depth - 120 - thickness);
+  const rails = [
+    { z: 0, depth: Math.min(80, backZ) },
+    { z: Math.max(backZ + thickness, cabinet.depth - 80), depth: Math.min(80, cabinet.depth - backZ - thickness) }
+  ].filter(rail => rail.depth > 0);
+  return { height, span, backZ, rails };
+}
+export function kitchenSupportHeight(type) {
+  if (type === "cubreHeladera") return 20;
+  return ["bajoMesada", "isla", "despensero", "portaHorno"].includes(type) ? BASE_LEG_HEIGHT : 0;
+}
+
+export function pulloutAccessory(cabinet) {
+  if (cabinet.contentMode !== "drawers") return null;
+  if (cabinet.modelId === "base-bin") return "bin";
+  if (cabinet.modelId === "base-spice") return "spice";
+  return null;
+}
+
+export function fridgeRailLevels(height) {
+  return [0, 1, 2, 3].map(index => Math.round(index * Math.max(0, height - 80) / 3));
+}
 
 export function baseLegPositions(width, depth) {
   const xs = width >= 900 ? [45, width / 2, width - 45] : [45, width - 45];
@@ -6,13 +33,14 @@ export function baseLegPositions(width, depth) {
 }
 
 export function kitchenPlinths(modules) {
-  const bases = modules.filter(module => module.type === "bajoMesada" && module.wallId !== "island");
+  const bases = modules.filter(module => kitchenSupportHeight(module.type) === BASE_LEG_HEIGHT && module.wallId !== "island" && module.type !== "isla");
   const runs = [];
   for (const module of [...bases].sort((a, b) => a.x - b.x)) {
     const wallId = module.wallId || "principal";
     const bottom = Number(module.y) + Number(module.height);
     const depth = Number(module.depth);
-    const run = runs.find(item => item.wallId === wallId && Math.abs(item.end - module.x) <= 2 && item.depth === depth && Math.abs(item.bottom - bottom) <= 2);
+    const color = module.exteriorColor || module.frontColor;
+    const run = runs.find(item => item.wallId === wallId && item.color === color && Math.abs(item.end - module.x) <= 2 && item.depth === depth && Math.abs(item.bottom - bottom) <= 2);
     if (run) run.end = Number(module.x) + Number(module.width);
     else runs.push({ wallId, x: Number(module.x), end: Number(module.x) + Number(module.width), bottom, depth, color: module.exteriorColor || module.frontColor });
   }

@@ -17,3 +17,13 @@ export function baseDrawerLayout(cabinet, height = Number(cabinet.height)) {
   return fronts.every(front => front.height > (front.kind === "small" ? 100 : 200) +
     (cabinet.handles === "manijon" ? 30 : 0)) ? fronts : [];
 }
+
+export function hiddenCutlerySlot(cabinet, fronts = baseDrawerLayout(cabinet), height = Number(cabinet.height)) {
+  if (!cabinet.hiddenCutlery || Number(cabinet.depth) <= 300) return null;
+  const index = fronts.findIndex(front => front.kind === "large" && front.height >= 230);
+  if (index < 0) return null;
+  const front = fronts[index];
+  const bottom = height - front.top - front.height;
+  const upperBottom = bottom + Math.floor(front.height / 2);
+  return { index, front, bottom, upperBottom, guides: [upperBottom + 50, bottom + 50] };
+}

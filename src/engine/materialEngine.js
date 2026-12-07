@@ -7,10 +7,10 @@ import { isIslandModule, islandAccess, islandBays, islandDoorSwing } from "./isl
 import { fittingGuideLength } from "./mountingHardware.js";
 import { blindCornerFront, splitKitchenDoorModule } from "./kitchenDoors.js";
 import { foldingLiftFront, FOLDING_LIFT_KIT } from "./foldingLift.js";
-import { baseDrawerLayout } from "./baseDrawers.js";
+import { baseDrawerLayout, hiddenCutlerySlot } from "./baseDrawers.js";
 import { wardrobeMemberForm, wardrobeMembers } from "./wardrobeAssembly.js";
 import { cabinetSideExposed } from "./cabinetFinishes.js";
-import { BASE_LEG_HEIGHT, kitchenPlinths, pantryDrawerLayout, OVEN_LOWER_TOP, OVEN_UPPER_TOP, MICROWAVE_FLOOR_DEPTH } from "./baseCabinet.js";
+import { BASE_LEG_HEIGHT, breakfastGeometry, kitchenPlinths, pantryDrawerLayout, pulloutAccessory, OVEN_LOWER_TOP, OVEN_UPPER_TOP, MICROWAVE_FLOOR_DEPTH } from "./baseCabinet.js";
 
 const DEFAULT_COLOR = "Blanco - Aglomerado 18mm";
 const FRONT_HEIGHT_SPECIAL = 50;
@@ -295,7 +295,8 @@ function addOpeningHardware(groups, type, measure, quantity, profile, finish) {
     addHardware(groups, label ? `${base} ${label}` : base, quantity, measure);
     return;
   }
-  addHardware(groups, "Manija", quantity);
+  const finishLabel = HANDLE_FINISHES[finish]?.label;
+  addHardware(groups, finishLabel ? `Manija ${finishLabel}` : "Manija", quantity);
 }
 
 function addEdgeBanding(groups) {
@@ -385,13 +386,14 @@ function calculateCabinetMaterials(form = {}, groups) {
     const runs = ledRuns(split);
     split.forEach((module, index) => {
       const moduleType = module.type || type;
+      if (moduleType === "campana") return;
       const moduleGroups = createMaterialGroups();
       const colorByExposure = /blanco/i.test(module.interiorColor || DEFAULT_COLOR) &&
         !/blanco/i.test(module.exteriorColor || module.frontColor || DEFAULT_COLOR);
       const furniture = normalizeCabinetFurniture({
         ...module,
-        handleProfile: module.handleProfile || form.placard?.handleProfile,
-        handleFinish: module.handleFinish || form.placard?.handleFinish,
+        handleProfile: module.handleProfile ?? form.placard?.handleProfile,
+        handleFinish: module.handleFinish ?? form.placard?.handleFinish,
         visibleLeft: colorByExposure ? cabinetSideExposed(module, split, "left", form.kitchenLayout) : module.visibleLeft,
         visibleRight: colorByExposure ? cabinetSideExposed(module, split, "right", form.kitchenLayout) : module.visibleRight,
         details: buildModuleDetails(module),
@@ -540,6 +542,7 @@ function appendCabinetModuleGroups(target, source, moduleSource) {
 }
 
 function calculateCabinetModuleMaterials(type, furniture, groups) {
+  if (type === "campana") return;
   if (!furniture.width || !furniture.height || !furniture.depth) return;
   if (type === "isla") {
     calculateIslandMaterials(furniture, groups);
@@ -551,6 +554,24 @@ function calculateCabinetModuleMaterials(type, furniture, groups) {
     return;
   }
 
+  if (type === "desayunador") {
+    const { height, span, rails } = breakfastGeometry(furniture);
+    addPiece(groups.pieces, "Lateral desayunador", height, furniture.depth, 2, furniture.exteriorColor);
+    addPiece(groups.pieces, "Fondo de placa desayunador", span, height, 1, furniture.exteriorColor);
+    for (const rail of rails) addPiece(groups.pieces, "Travesaño superior desayunador", span, rail.depth, 1, furniture.interiorColor);
+    addHardware(groups, "Regaton 20 mm", 4);
+    return;
+  }
+  if (type === "cubreHeladera") {
+    const span = furniture.width - 2 * BOARD.thickness;
+    addPairByColor(groups.pieces, "Lateral cubre heladera", "Lateral cubre heladera izquierdo", "Lateral cubre heladera derecho",
+      furniture.height, furniture.depth, furniture.visibleLeft ? furniture.exteriorColor : furniture.interiorColor,
+      furniture.visibleRight ? furniture.exteriorColor : furniture.interiorColor);
+    addPiece(groups.pieces, "Techo", span, furniture.depth, 1, furniture.interiorColor);
+    addPiece(groups.pieces, "Travesano trasero cubre heladera", span, 80, 4, furniture.interiorColor);
+    addHardware(groups, "Regaton 20 mm", 4);
+    return;
+  }
   if (type === "bajoMesada") {
     calculateBaseCabinetMaterials(furniture, groups);
     return;
@@ -657,7 +678,7 @@ function calculateBaseCabinetMaterials(furniture, groups, island = null) {
   const recessedBack = standardBase && furniture.backMount === "inset";
   const caseDepth = Math.max(1, furniture.depth - (plateBack ? BOARD.thickness : 0));
   const frontDepth = rear ? Math.floor(caseDepth / 2) : caseDepth;
-  const splitWidth = !rear && !island && cabinetContentMode(furniture) !== "drawers" && furniture.width >= 900;
+  const splitWidth = !rear && !island && furniture.modelId !== "base-hob" && cabinetContentMode(furniture) !== "drawers" && furniture.width >= 900;
 
   if (rear) {
     for (const [side, visible, frontSwing, rearSwing] of [
@@ -680,7 +701,8 @@ function calculateBaseCabinetMaterials(furniture, groups, island = null) {
         mounts.length ? { cabinetMount: { mounts, shelfTops: [] } } : {});
     }
   } else {
-    addCabinetLaterals(groups, "Lateral bajo mesada", furniture.height, caseDepth, furniture, 2);
+    const side = furniture.modelId === "base-hob" ? { ...furniture, mountHeight: furniture.height - 20 } : furniture;
+    addCabinetLaterals(groups, "Lateral bajo mesada", furniture.height, caseDepth, side, 2);
   }
   addPiece(groups.pieces, "Piso", internalWidth, caseDepth, 1, furniture.interiorColor);
   if (furniture.topConstruction === "full" || recessedBack) {
@@ -690,6 +712,11 @@ function calculateBaseCabinetMaterials(furniture, groups, island = null) {
   }
   if (splitWidth) {
     addPiece(groups.pieces, "Lateral interno", furniture.height - BOARD.thickness * 2, Math.max(1, caseDepth - 20), 1, furniture.interiorColor);
+  }
+
+  if (furniture.modelId === "base-hob") {
+    addPiece(groups.pieces, "Estante fijo porta anafe", internalWidth, caseDepth, 1, furniture.interiorColor);
+    if (furniture.hobCover) addPiece(groups.pieces, "Tapa de acceso porta anafe", internalWidth, 20, 1, furniture.frontColor);
   }
 
   addBaseCabinetFace(furniture, groups, internalWidth, frontDepth, splitWidth, Boolean(rear), standardBase ? (recessedBack ? 29 : 10) : 20, standardBase);
@@ -718,20 +745,42 @@ function addBaseCabinetFace(furniture, groups, internalWidth, depth, splitWidth,
   addPiece(groups.pieces, "Estante", shelfWidth, Math.max(1, depth - shelfInset), shelfQuantity, furniture.interiorColor);
 
   if (hasDrawers && depth >= (doubleFront ? 200 : 301)) {
+    const accessory = fitted && pulloutAccessory(furniture);
+    if (accessory) {
+      const trays = accessory === "spice" ? 2 : 1;
+      addGenericDrawerSet(groups, internalWidth, depth, furniture.frontColor, furniture.interiorColor,
+        { smallCount: trays, largeCount: 0, omitFronts: true, guideCount: 1 });
+      const panel = doorPanelDimensions(furniture.width - 6, furniture.height - 6, furniture.handles, true);
+      addPiece(groups.pieces, accessory === "bin" ? "Frente portacesto" : "Frente especiero", panel.width, panel.height, 1, furniture.frontColor);
+      addOpeningHardware(groups, furniture.handles, panel.width, 1, furniture.handleProfile, furniture.handleFinish);
+      if (accessory === "bin") addHardware(groups, "Cesto de basura", 1);
+      return;
+    }
     const fronts = fitted ? baseDrawerLayout(furniture) : null;
     if (fronts && !fronts.length) return;
+    const cutlery = fronts && hiddenCutlerySlot({ ...furniture, depth }, fronts);
     addGenericDrawerSet(groups, internalWidth, depth, furniture.frontColor, furniture.interiorColor, {
+      frontWidth: fitted ? furniture.width - 6 : undefined,
       largeFrontHeight: fronts?.find(front => front.kind === "large")?.height ?? 285,
       smallFrontHeight: fronts?.find(front => front.kind === "small")?.height,
       handles: furniture.handles,
       handleProfile: furniture.handleProfile,
       handleFinish: furniture.handleFinish,
       smallCount: fronts ? fronts.filter(front => front.kind === "small").length : furniture.drawerSmall,
-      largeCount: fronts ? fronts.filter(front => front.kind === "large").length : furniture.drawerLarge
+      largeCount: fronts ? fronts.filter(front => front.kind === "large").length - Number(Boolean(cutlery)) : furniture.drawerLarge
     });
+    if (cutlery) {
+      addGenericDrawerSet(groups, internalWidth, depth, furniture.frontColor, furniture.interiorColor,
+        { smallCount: 2, largeCount: 0, omitFronts: true });
+      const faceWidth = Math.max(1, furniture.width - 6);
+      const faceHeight = doorPanelDimensions(faceWidth, cutlery.front.height, furniture.handles, true).height;
+      addPiece(groups.pieces, "Frente cajon grande", faceWidth, faceHeight, 1, furniture.frontColor);
+      addOpeningHardware(groups, furniture.handles, faceWidth, 1, furniture.handleProfile, furniture.handleFinish);
+    }
   } else if (doorCount) {
-    addCabinetDoors(groups, furniture, doorCount, 2);
-    addOpeningHardware(groups, furniture.handles, furniture.height - 6, doorCount, furniture.handleProfile, furniture.handleFinish);
+    const front = furniture.modelId === "base-hob" ? { ...furniture, height: furniture.height - 20 } : furniture;
+    addCabinetDoors(groups, front, doorCount, 2);
+    addOpeningHardware(groups, furniture.handles, front.height - 6, doorCount, furniture.handleProfile, furniture.handleFinish);
   }
 
   if (shelfQuantity) addHardware(groups, "Posa estante", shelfQuantity * 4);
@@ -859,16 +908,35 @@ function calculateApplianceCabinetMaterials(furniture, groups, type) {
   addCabinetLaterals(groups, "Lateral porta horno", furniture.height, furniture.depth, { ...lower, mountHeight: lowerHeight, shelves: 0 }, 2);
   addPiece(groups.pieces, "Piso", internalWidth, furniture.depth, 1, furniture.interiorColor);
   const upperDoors = upperHeight >= 100 ? (furniture.width > 603 ? 2 : 1) : 0;
+  const lateralUpper = furniture.ovenUpperOpening === "side";
   addPiece(groups.pieces, "Techo", internalWidth, furniture.depth, 1, furniture.interiorColor,
-    upperDoors ? { cabinetMount: { lift: true, doorCount: upperDoors, cabinetWidth: furniture.width } } : {});
+    upperDoors && !lateralUpper ? { cabinetMount: { lift: true, doorCount: upperDoors, cabinetWidth: furniture.width } } : {});
   if (furniture.height > OVEN_LOWER_TOP)
     addPiece(groups.pieces, "Entrepiso porta horno", internalWidth, furniture.depth - rearInset, furniture.height > OVEN_UPPER_TOP ? 2 : 1, furniture.interiorColor);
   addBaseCabinetFace(lower, groups, internalWidth, lower.depth, false, false, 10);
   if (upperDoors) {
-    addDoorPanel(groups, furniture, "Puerta elevable porta horno", furniture.width / upperDoors - 3, upperHeight - 6, upperDoors, { doorSwing: "up", hingeCount: 2 });
-    addOpeningHardware(groups, furniture.handles, furniture.width / upperDoors - 3, upperDoors, furniture.handleProfile, furniture.handleFinish);
-    addHardware(groups, "Bisagra", upperDoors * 2);
-    addHardware(groups, "Brazo amortiguador", upperDoors);
+    if (lateralUpper) {
+      const upper = { ...furniture, width: furniture.width, height: upperHeight, doorSwing: furniture.ovenUpperSwing };
+      addCabinetDoors(groups, upper, upperDoors, 2, "Puerta superior batiente porta horno");
+      addOpeningHardware(groups, furniture.handles, upperHeight - 6, upperDoors, furniture.handleProfile, furniture.handleFinish);
+      const side = furniture.ovenUpperSwing === "right" ? "derecho" : "izquierdo";
+      const pieces = groups.pieces;
+      const mark = (piece, suffix) => upperDoors === 2 || suffix === side
+        ? { ...piece, cabinetMount: { ...piece.cabinetMount, upperDoorHeight: upperHeight - 6 } } : piece;
+      const combined = pieces.findIndex(piece => piece.item === "Lateral porta horno");
+      if (combined >= 0) {
+        const piece = pieces[combined];
+        pieces.splice(combined, 1, ...["izquierdo", "derecho"].map(suffix =>
+          mark({ ...piece, item: `${piece.item} ${suffix}`, quantity: 1 }, suffix)));
+      } else for (const [index, piece] of pieces.entries()) {
+        if (/^Lateral porta horno (izquierdo|derecho)$/.test(piece.item)) pieces[index] = mark(piece, piece.item.split(" ").at(-1));
+      }
+    } else {
+      addDoorPanel(groups, furniture, "Puerta elevable porta horno", furniture.width / upperDoors - 3, upperHeight - 6, upperDoors, { doorSwing: "up", hingeCount: 2 });
+      addOpeningHardware(groups, furniture.handles, furniture.width / upperDoors - 3, upperDoors, furniture.handleProfile, furniture.handleFinish);
+      addHardware(groups, "Bisagra", upperDoors * 2);
+      addHardware(groups, "Brazo amortiguador", upperDoors);
+    }
     const upperShelves = furniture.shelves > 0 ? 1 : 0;
     addPiece(groups.pieces, "Estante superior porta horno", internalWidth, furniture.depth - rearInset - 10, upperShelves, furniture.interiorColor);
     addHardware(groups, "Posa estante", upperShelves * 4);
@@ -920,13 +988,13 @@ function addDoorPanel(groups, furniture, label, width, height, quantity, extra) 
   addPiece(groups.pieces, label, panel.width, panel.height, quantity, furniture.frontColor, extra);
 }
 
-function addCabinetDoors(groups, furniture, count, hingeCount) {
+function addCabinetDoors(groups, furniture, count, hingeCount, label = "Puerta batiente") {
   const width = Math.max(1, furniture.width / count - 3);
   const height = Math.max(1, furniture.height - 6);
   const leaves = count === 1 ? [[furniture.doorSwing === "right" ? "right" : "left", 1]] :
     [["left", Math.ceil(count / 2)], ["right", Math.floor(count / 2)]];
   for (const [swing, quantity] of leaves) {
-    addDoorPanel(groups, furniture, "Puerta batiente", width, height, quantity, {
+    addDoorPanel(groups, furniture, label, width, height, quantity, {
       doorSwing: swing, hingeCount, drawerBlocks: furniture.drawerBlocks?.length ? furniture.drawerBlocks : undefined
     });
   }
@@ -953,9 +1021,13 @@ function addCabinetLaterals(groups, item, height, depth, furniture, hingeCount =
   const doorWidth = furniture.width / count - 3;
   const guideLength = fittingGuideLength((furniture.mountHeight ? furniture.depth : depth) - 50);
   if (hingeCount && guideLength && depth > 300 && cabinetContentMode(furniture) === "drawers") {
-    const guideLevels = item === "Lateral bajo mesada" && !furniture.rear && furniture.wallId !== "island"
-      ? baseDrawerLayout(furniture, mountHeight).map(front => front.center)
-      : cabinetDrawerGuideLevels(furniture, mountHeight, hingeCount === 2 ? 285 : 300);
+    let guideLevels;
+    if (item === "Lateral bajo mesada" && pulloutAccessory(furniture)) guideLevels = [53];
+    else if (item === "Lateral bajo mesada" && !furniture.rear && furniture.wallId !== "island") {
+      const fronts = baseDrawerLayout(furniture, mountHeight);
+      const cutlery = hiddenCutlerySlot(furniture, fronts, mountHeight);
+      guideLevels = fronts.flatMap((front, index) => index === cutlery?.index ? cutlery.guides : [front.center]);
+    } else guideLevels = cabinetDrawerGuideLevels(furniture, mountHeight, hingeCount === 2 ? 285 : 300);
     if (guideLevels.length) {
       for (const [swing, side, visible] of [["left", "izquierdo", furniture.visibleLeft], ["right", "derecho", furniture.visibleRight]]) {
         addPiece(groups.pieces, `${item} ${side}`, height, depth, 1,
@@ -999,10 +1071,10 @@ function addGenericDrawerSet(groups, drawerWidth, depth, frontColor, insideColor
   const backWidth = Math.max(1, drawerWidth - 62);
   const smallCount = Math.max(0, Number(options.smallCount ?? 1));
   const largeCount = Math.max(0, Number(options.largeCount ?? 1));
-  const frontWidth = Math.max(1, drawerWidth - 8);
+  const frontWidth = Math.max(1, options.frontWidth ?? drawerWidth - 8);
   const frontHeight = height => doorPanelDimensions(frontWidth, height, options.handles, true).height;
   if (smallCount) {
-    addPiece(groups.pieces, "Frente cajon chico", frontWidth, frontHeight(options.smallFrontHeight ?? 140), smallCount, frontColor);
+    if (!options.omitFronts) addPiece(groups.pieces, "Frente cajon chico", frontWidth, frontHeight(options.smallFrontHeight ?? 140), smallCount, frontColor);
     addPiece(groups.pieces, "Lateral cajon chico", 100, drawerDepth, smallCount * 2, insideColor);
     addPiece(groups.pieces, "Trasera cajon", backWidth, 100, smallCount * 2, insideColor);
   }
@@ -1014,7 +1086,7 @@ function addGenericDrawerSet(groups, drawerWidth, depth, frontColor, insideColor
   const totalDrawers = smallCount + largeCount;
   if (options.handles) addOpeningHardware(groups, options.handles, frontWidth, totalDrawers, options.handleProfile, options.handleFinish);
   addPiece(groups.backs, "Fondo cajon 3mm", backWidth + 12, Math.max(1, drawerDepth - 25), totalDrawers, "Fondo 3mm");
-  addHardware(groups, "Guias telescopicas / cierre suave", totalDrawers, fittingGuideLength(drawerDepth) || "-");
+  addHardware(groups, "Guias telescopicas / cierre suave", options.guideCount ?? totalDrawers, fittingGuideLength(drawerDepth) || "-");
 }
 
 function normalizeCabinetFurniture(raw = {}, type = "libre") {
@@ -1047,18 +1119,19 @@ function normalizeCabinetFurniture(raw = {}, type = "libre") {
 }
 
 function cabinetDefaults(type) {
+  if (type === "cubreHeladera") return { width: 737, height: 1898.5, depth: 650 };
   if (type === "alacena") return { width: 600, height: 600, depth: 330 };
-  if (type === "despensero" || type === "escobero") return { width: 600, height: 1900, depth: 560 };
+  if (type === "despensero" || type === "escobero") return { width: 600, height: type === "despensero" ? 1990 : 1900, depth: type === "despensero" ? 570 : 560 };
   if (type === "armario") return { width: 600, height: 1400, depth: 560 };
   if (type === "portaMicroondas") return { width: 600, height: 400, depth: 330 };
   if (type === "sobreArmario") return { width: 600, height: 500, depth: 560 };
   if (type === "sobreDespensero") return { width: 600, height: 350, depth: 560 };
-  if (type === "portaHorno") return { width: 600, height: 1900, depth: 560 };
+  if (type === "portaHorno") return { width: 600, height: 1990, depth: 570 };
   if (type === "esquinero") return { width: 900, height: 720, depth: 900 };
   if (type === "escritorio") return { width: 1200, height: 750, depth: 550 };
   if (type === "repisa") return { width: 800, height: 700, depth: 300 };
   if (type === "libre") return { width: 600, height: 600, depth: 400 };
-  return { width: 600, height: 720, depth: 560 };
+  return { width: 600, height: 720, depth: type === "bajoMesada" ? 570 : 560 };
 }
 
 function normalizeHandle(value) {
@@ -1165,6 +1238,7 @@ function hasMaterialSource(material = {}) {
 
 function materialSource(material = {}) {
   return {
+    quantity: Number(material.quantity),
     sourceCellId: material.sourceCellId,
     sourceCellIndex: material.sourceCellIndex,
     sourceShelfId: material.sourceShelfId,

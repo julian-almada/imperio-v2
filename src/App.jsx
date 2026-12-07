@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useReducer, useRef, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createPortal } from "react-dom";
 import { calculateMaterialsFromForm } from "./engine/materialEngine.js";
@@ -19,17 +19,17 @@ import {
 } from "./engine/priceEngine.js";
 import { findMountingHoleConflicts, generatePiecePlans } from "./engine/planEngine.js";
 import { checkCabinetMountingSpace, findCabinetOpeningConflicts, fittingGuideLength } from "./engine/mountingHardware.js";
-import { cabinetSurveyPieces, cornerNotch, overlapsSurveyRect, suggestShelfPosition, suggestSurveyResize, suggestSurveyShift, suggestVerticalClearance, surveyRect } from "./engine/siteSurvey.js";
+import { cabinetSurveyPieces, cornerNotch, overlapsSurveyRect, suggestShelfPosition, suggestSurveyResize, suggestSurveyShift, suggestVerticalClearance, surveyRect, surveyPosition, resizeSurveyRect, wallSurveyPoints } from "./engine/siteSurvey.js";
 import { exportSurveyPhotos, importSurveyPhotos, saveSurveyPhotos, loadSurveyPhoto, withPhotoAlignments } from "./engine/surveyPhotos.js";
-import { buildAiImagePrompt, buildProjectReferenceSvg, createProjectPackageBlob } from "./engine/exportEngine.js";
+import { buildAiImagePrompt, buildProjectReferenceSvg, createProjectPackageBlob, groupOrderPieces } from "./engine/exportEngine.js";
 import { readProjectBackup } from "./engine/projectImport.js";
 import { blindCornerFront, blindCornerRun, kitchenCornerOverlap, splitKitchenDoorModule, widestKitchenRun } from "./engine/kitchenDoors.js";
 import { foldingLiftFront } from "./engine/foldingLift.js";
-import { baseDrawerLayout } from "./engine/baseDrawers.js";
+import { baseDrawerLayout, hiddenCutlerySlot } from "./engine/baseDrawers.js";
 import { lateralCornerClearance, proposeBaseCabinets, suggestPhotoFinish } from "./engine/photoDesign.js";
 import { cabinetSideExposed } from "./engine/cabinetFinishes.js";
-import { BASE_LEG_HEIGHT, baseLegPositions, kitchenPlinths, pantryDrawerLayout, OVEN_LOWER_TOP, OVEN_UPPER_TOP, MICROWAVE_FLOOR_DEPTH } from "./engine/baseCabinet.js";
-import { kitchenIslandPlacement, surveyFixtureParts } from "./engine/kitchenRoom.js";
+import { BASE_LEG_HEIGHT, BREAKFAST_GLIDE_HEIGHT, baseLegPositions, breakfastGeometry, kitchenPlinths, kitchenSupportHeight, pantryDrawerLayout, pulloutAccessory, fridgeRailLevels, OVEN_LOWER_TOP, OVEN_UPPER_TOP, MICROWAVE_FLOOR_DEPTH } from "./engine/baseCabinet.js";
+import { counterFixtureRect, islandCounterDepth, islandCounterEdges, islandCounterOffset, islandFloorBounds, islandSinkRuns, islandWorkspaceWidth, kitchenFloorRect, kitchenIslandPlacement, kitchenRenderScope, moveBreakfastToIslandSide, moveKitchenFloorRect, surveyFixtureParts } from "./engine/kitchenRoom.js";
 import { ledPosition } from "./engine/cabinetLed.js";
 import { HANDLE_FINISHES } from "./engine/doorHandle.js";
 import { alignFreePanel, FREE_AXES, freePanel, freePanelBox } from "./engine/freeFurniture.js";
@@ -77,6 +77,7 @@ const MELAMINE_LIBRARY_KEY = "imperio-v2-melamine-library";
 const PLAN_DIMENSION_MODE_PREFIX = "imperio-v2-plan-dimension-mode";
 const PLAN_DIMENSION_MODES = ["chain", "origin", "iram", "compact", "table", "none"];
 import { cloud, cloudUser } from "./state/cloud.js";
+import { KEEP_SESSION_KEY, RECOVERY_KEY, REMEMBER_EMAIL_KEY } from "./state/authStorage.js";
 
 const DEV_AUTH_BYPASS = import.meta.env.DEV && !cloud;
 const DEV_SESSION = {
@@ -247,7 +248,7 @@ const DEFAULT_FORM = {
 const INSTALLATION_LABELS = {
   tomaCorriente: "Toma corriente",
   llaveLuz: "Llave de luz",
-  gas: "Caño de gas",
+  gas: "Llave / caño de gas",
   agua: "Conexión de agua / grifería",
   desague: "Desagüe",
   extractor: "Extractor / campana",
@@ -327,21 +328,24 @@ const FURNITURE_TYPES = [
 ];
 
 const KITCHEN_EDITOR_TYPES = ["cocina"];
-const KITCHEN_MODULE_TYPES = ["bajoMesada", "alacena", "despensero", "escobero", "armario", "esquinero", "portaMicroondas", "portaHorno", "sobreArmario", "sobreDespensero"];
+const KITCHEN_MODULE_TYPES = ["bajoMesada", "alacena", "despensero", "escobero", "armario", "esquinero", "portaMicroondas", "portaHorno", "sobreArmario", "sobreDespensero", "cubreHeladera", "campana", "desayunador"];
 const isLiftUpper = type => ["sobreArmario", "sobreDespensero"].includes(type);
 const COMPOSITION_FURNITURE_TYPES = [...KITCHEN_EDITOR_TYPES, ...KITCHEN_MODULE_TYPES];
 const KITCHEN_MODULE_PRESETS = {
   isla: { title: "Isla", width: 600, height: 720, depth: 560, zone: "island", doors: 1, shelves: 1 },
-  bajoMesada: { title: "Bajo mesada", width: 600, height: 720, depth: 560, zone: "base", doors: 1, shelves: 1 },
+  cubreHeladera: { title: "Cubre heladera", width: 737, height: 1898.5, depth: 650, zone: "tall", doors: 0, shelves: 0 },
+  campana: { title: "Campana extractora", width: 600, height: 150, depth: 480, zone: "upper", doors: 0, shelves: 0 },
+  desayunador: { title: "Desayunador", width: 900, height: 820, depth: 570, zone: "base", doors: 0, shelves: 0 },
+  bajoMesada: { title: "Bajo mesada", width: 600, height: 720, depth: 570, zone: "base", doors: 1, shelves: 1 },
   alacena: { title: "Alacena", width: 600, height: 600, depth: 330, zone: "upper", doors: 1, shelves: 1 },
   sobreArmario: { title: "Sobrearmario", width: 600, height: 500, depth: 560, zone: "upper", doors: 1, shelves: 1 },
   sobreDespensero: { title: "Sobredespensero", width: 600, height: 350, depth: 560, zone: "upper", doors: 1, shelves: 1 },
-  despensero: { title: "Despensero", width: 600, height: 1900, depth: 560, zone: "tall", doors: 1, shelves: 4 },
+  despensero: { title: "Despensero", width: 600, height: 1990, depth: 570, zone: "tall", doors: 1, shelves: 4 },
   escobero: { title: "Escobero", width: 400, height: 1900, depth: 560, zone: "tall", doors: 1, shelves: 1 },
   armario: { title: "Armario", width: 600, height: 1400, depth: 560, zone: "tall", doors: 1, shelves: 3 },
   esquinero: { title: "Mueble esquinero", width: 900, height: 720, depth: 900, zone: "base", doors: 1, shelves: 1 },
   portaMicroondas: { title: "Porta microondas", width: 600, height: 400, depth: 330, zone: "upper", doors: 0, shelves: 1 },
-  portaHorno: { title: "Porta horno", width: 600, height: 1900, depth: 560, zone: "tall", doors: 1, shelves: 0 }
+  portaHorno: { title: "Porta horno", width: 600, height: 1990, depth: 570, zone: "tall", doors: 1, shelves: 0 }
 };
 const KITCHEN_STANDARD_WIDTHS = [1200, 1000, 900, 800, 700, 600, 500, 450, 400, 300, 250, 200];
 const KITCHEN_MODELS = [
@@ -353,9 +357,15 @@ const KITCHEN_MODELS = [
   { id: "pantry-upper", type: "sobreDespensero", label: "Sobredespensero elevable" },
   { id: "base-doors", type: "bajoMesada", label: "Bajo con puertas" },
   { id: "base-drawers", type: "bajoMesada", label: "Bajo cajonera", contentMode: "drawers", doorCount: 0, shelves: 0, drawerSmall: 3, drawerLarge: 1 },
+  { id: "base-bin", type: "bajoMesada", label: "Bajo portacesto", width: 450, contentMode: "drawers", doorCount: 0, shelves: 0, drawerLarge: 1 },
+  { id: "base-spice", type: "bajoMesada", label: "Bajo especiero", width: 300, contentMode: "drawers", doorCount: 0, shelves: 0, drawerLarge: 1 },
+  { id: "base-hob", type: "bajoMesada", label: "Bajo porta anafe", shelves: 0 },
+  { id: "fridge", type: "cubreHeladera", label: "Cubre heladera", contentMode: "open" },
   { id: "sink", type: "bajoMesada", label: "Bajo para pileta", width: 800, doorCount: 2, shelves: 1 },
   { id: "upper-doors", type: "alacena", label: "Alacena con puertas" },
   { id: "upper-open", type: "alacena", label: "Alacena abierta", contentMode: "open", doorCount: 0 },
+  { id: "hood", type: "campana", label: "Campana extractora", contentMode: "open" },
+  { id: "hood-upper", type: "alacena", label: "Alacena sobre campana", height: 400, shelves: 0 },
   { id: "microwave", type: "portaMicroondas", label: "Alacena porta microondas" },
   { id: "pantry", type: "despensero", label: "Despensero completo" },
   { id: "broom", type: "escobero", label: "Escobero" },
@@ -369,32 +379,36 @@ const KITCHEN_HEIGHT_OPTIONS = {
   sobreDespensero: [150, 200, 250, 300, 350, 400, 450, 500],
   bajoMesada: [720],
   alacena: [300, 600, 900],
-  despensero: [1500, 1900],
+  despensero: [1500, 1990],
   escobero: [1900],
   armario: [900, 1200, 1400],
   esquinero: [720],
   portaMicroondas: [400],
-  portaHorno: [1900]
+  portaHorno: [1990]
 };
 const KITCHEN_DEPTH_OPTIONS = {
   sobreArmario: [300, 560],
   sobreDespensero: [560],
-  bajoMesada: [300, 560],
+  bajoMesada: [300, 570],
   alacena: [330, 500],
-  despensero: [300, 560],
+  despensero: [300, 570],
   escobero: [300, 560],
   armario: [300, 560],
   esquinero: [560, 900],
   portaMicroondas: [330, 500],
-  portaHorno: [560]
+  portaHorno: [570]
 };
 const KITCHEN_DRAWER_PRESETS = [
   { id: "doors", label: "Puertas", small: 0, large: 0, mode: "doors" },
   { id: "1g3c", label: "1 grande + 3 chicos", small: 3, large: 1, mode: "drawers" },
   { id: "2g1c", label: "2 grandes + 1 chico", small: 1, large: 2, mode: "drawers" },
+  { id: "2g", label: "2 grandes", small: 0, large: 2, mode: "drawers" },
   { id: "5c", label: "5 chicos", small: 5, large: 0, mode: "drawers" }
 ];
 const KITCHEN_CONTENT_MODES = {
+  cubreHeladera: ["open"],
+  campana: [],
+  desayunador: [],
   sobreArmario: ["doors", "open"],
   sobreDespensero: ["doors", "open"],
   bajoMesada: ["doors", "drawers", "open"],
@@ -470,9 +484,17 @@ export default function App() {
   const [view, setView] = useState("home");
   const [viewHistory, setViewHistory] = useState([]);
   const [session, setSession] = useState(() => cloud ? null : loadSession() || (DEV_AUTH_BYPASS ? DEV_SESSION : null));
+  const [recovering, setRecovering] = useState(() => Boolean(cloud && sessionStorage.getItem(RECOVERY_KEY)));
   useEffect(() => {
     if (!cloud) return;
-    const { data: { subscription } } = cloud.auth.onAuthStateChange((_event, current) => {
+    const { data: { subscription } } = cloud.auth.onAuthStateChange((event, current) => {
+      if (event === "PASSWORD_RECOVERY") {
+        sessionStorage.setItem(RECOVERY_KEY, "yes");
+        setRecovering(true);
+      } else if (event === "SIGNED_OUT" || (event === "INITIAL_SESSION" && !current)) {
+        sessionStorage.removeItem(RECOVERY_KEY);
+        setRecovering(false);
+      }
       setSession(cloudUser(current));
     });
     return () => subscription.unsubscribe();
@@ -760,6 +782,10 @@ export default function App() {
     setSectionHelp("");
   }
 
+  if (recovering) return <PasswordChangeView onDone={() => {
+    sessionStorage.removeItem(RECOVERY_KEY);
+    setRecovering(false);
+  }} />;
   if (!session) {
     return <AuthView onLogin={setSession} />;
   }
@@ -944,6 +970,9 @@ function ControlGuide({ steps, onClose }) {
   const [id, description] = steps[step];
   useEffect(() => {
     const target = document.querySelector(`[data-guide="${id}"]`);
+    for (let parent = target?.parentElement; parent; parent = parent.parentElement) {
+      if (parent.matches("details.brief-fold")) parent.open = true;
+    }
     if (!target || !target.getClientRects().length) {
       if (step + 1 < steps.length) setStep(step + 1);
       else onClose();
@@ -1228,6 +1257,7 @@ function normalizeKitchenLayout(layout = {}, form = {}) {
   const rawModules = Array.isArray(layout.modules) ? layout.modules : [];
   const rawMode = layout.mode || "lineal";
   return {
+    ...layout,
     mode: rawMode === "isla" ? "lineal" : rawMode,
     wallView: layout.wallView || "principal",
     surveyEnvironmentId: layout.surveyEnvironmentId || "",
@@ -1247,6 +1277,8 @@ function normalizeKitchenLayout(layout = {}, form = {}) {
     islandSideGap: layout.islandSideGap == null ? null : Math.max(0, Number(layout.islandSideGap) || 0),
     islandFrontGap: layout.islandFrontGap == null ? null : Math.max(0, Number(layout.islandFrontGap) || 0),
     roomDepth: Math.max(1, Number(layout.roomDepth) || 2400),
+    islandRoomDepth: Number(layout.islandRoomDepth) > 0 ? Number(layout.islandRoomDepth) : null,
+    counters: layout.counters || {},
     plannerBase: layout.plannerBase !== false,
     plannerUpper: layout.plannerUpper !== false,
     plannerPantry: Boolean(layout.plannerPantry),
@@ -1260,7 +1292,7 @@ function normalizeKitchenLayout(layout = {}, form = {}) {
     plannerMicrowaveCount: Math.max(0, Number(layout.plannerMicrowaveCount || 0)),
     plannerOvenCount: Math.max(0, Number(layout.plannerOvenCount || 0)),
     selectedModuleId: layout.selectedModuleId || rawModules[0]?.id || "",
-    modules: ensureUniqueKitchenModuleIds(rawModules.map((module, index) => normalizeKitchenModule(module, index, form)).flatMap(splitKitchenDoorModule))
+    modules: ensureUniqueKitchenModuleIds(rawModules.map((module, index) => normalizeKitchenModule(module, index, form)))
   };
 }
 
@@ -1274,6 +1306,7 @@ function normalizeKitchenModule(module = {}, index = 0, form = {}) {
   const interiorColor = module.interiorColor || form.furniture?.interior || DEFAULT_COLOR;
   const doorCount = Number(module.doorCount ?? (preset.doors ? defaultDoorCountForModule(type, width) : 0));
   return {
+    ...module,
     id: module.id || uniqueKitchenModuleId(type, index),
     type,
     name: module.name || `${preset.title} ${index + 1}`,
@@ -1282,24 +1315,31 @@ function normalizeKitchenModule(module = {}, index = 0, form = {}) {
     depth,
     x: Number(module.x ?? index * width),
     y: Number(module.y ?? defaultKitchenModuleY(type, height)),
+    floorPosition: Number.isFinite(module.floorPosition?.x) && Number.isFinite(module.floorPosition?.z)
+      ? { x: module.floorPosition.x, z: module.floorPosition.z } : null,
     zone: module.zone || preset.zone,
     wallId: module.wallId || "principal",
     frontColor,
     interiorColor,
     exteriorColor: module.exteriorColor || frontColor,
     handles: module.handles || form.furniture?.handles || "manija",
-    handleProfile: module.handleProfile || form.placard?.handleProfile,
-    handleFinish: module.handleFinish || form.placard?.handleFinish,
+    handleProfile: module.handleProfile ?? form.placard?.handleProfile,
+    handleFinish: module.handleFinish ?? form.placard?.handleFinish,
     doorCount,
+    keepManualWidth: module.keepManualWidth === true,
     doorSwing: module.doorSwing === "right" ? "right" : "left",
     doorOpening: type === "alacena" && ["folding", "lift"].includes(module.doorOpening) ? module.doorOpening : "swing",
+    ovenUpperOpening: module.ovenUpperOpening === "side" ? "side" : "lift",
+    ovenUpperSwing: module.ovenUpperSwing === "right" ? "right" : "left",
     modelId: module.modelId || "",
+    hobCover: Boolean(module.hobCover),
     topConstruction: module.topConstruction === "full" ? "full" : "rails",
     backMount: module.backMount === "inset" ? "inset" : "nailed",
     ledUnder: Boolean(module.ledUnder),
     ledInterior: ["rear", "front"].includes(module.ledInterior) ? module.ledInterior : "",
     ledSides: ["left", "right"].includes(module.ledSides) ? module.ledSides : "both",
     internalDivider: Boolean(module.internalDivider),
+    hiddenCutlery: Boolean(module.hiddenCutlery),
     internalDrawerCount: [2, 3].includes(Number(module.internalDrawerCount)) ? Number(module.internalDrawerCount) : 0,
     internalDrawerPosition: module.internalDrawerPosition === "between" ? "between" : "bottom",
     rear: type === "isla" ? module.rear || null : null,
@@ -1356,10 +1396,9 @@ function defaultKitchenModuleY(type, height = null, roomHeight = KITCHEN_ROOM_HE
   const preset = KITCHEN_MODULE_PRESETS[type] || KITCHEN_MODULE_PRESETS.bajoMesada;
   const moduleHeight = Number(height || preset.height || 720);
   const wallHeight = Math.max(moduleHeight, Number(roomHeight || KITCHEN_ROOM_HEIGHT));
-  if (isLiftUpper(type)) return Math.max(0, wallHeight - (type === "sobreArmario" ? 1400 : 1900) - moduleHeight);
+  if (isLiftUpper(type)) return Math.max(0, wallHeight - (type === "sobreArmario" ? 1400 : 1990 + BASE_LEG_HEIGHT) - moduleHeight);
   if (preset.zone === "upper") return Math.max(0, wallHeight - KITCHEN_UPPER_BOTTOM_MIN - moduleHeight);
-  if (type === "bajoMesada" || type === "isla") return Math.max(0, wallHeight - moduleHeight - BASE_LEG_HEIGHT);
-  return Math.max(0, wallHeight - moduleHeight);
+  return Math.max(0, wallHeight - moduleHeight - kitchenSupportHeight(type));
 }
 
 function defaultKitchenContentMode(module = {}) {
@@ -1402,7 +1441,7 @@ function getKitchenWallSpec(layout = {}, wallId = "principal") {
     return {
       id: "island",
       label: "Isla",
-      width: Math.max(1, Number(layout.islandWidth || 1200)),
+      width: islandWorkspaceWidth(layout),
       height: Math.max(1, Number(layout.islandHeight || 900)),
       depth: Math.max(1, Number(layout.islandDepth || 560))
     };
@@ -1432,13 +1471,14 @@ function clampKitchenModuleToWall(module, wall = {}) {
   const wallWidth = Math.max(1, Number(wall.width || 3000));
   const wallHeight = Math.max(1, Number(wall.height || KITCHEN_ROOM_HEIGHT));
   const width = Math.min(Math.max(1, Number(module.width || 1)), wallWidth);
-  const height = Math.min(Math.max(1, Number(module.height || 1)), wallHeight);
+  const usableHeight = Math.max(1, wallHeight - kitchenSupportHeight(module.type));
+  const height = Math.min(Math.max(1, Number(module.height || 1)), usableHeight);
   return {
     ...module,
     width,
     height,
     x: Math.min(Math.max(0, Number(module.x || 0)), Math.max(0, wallWidth - width)),
-    y: Math.min(Math.max(0, Number(module.y || 0)), Math.max(0, wallHeight - height))
+    y: Math.min(Math.max(0, Number(module.y || 0)), Math.max(0, usableHeight - height))
   };
 }
 
@@ -1873,7 +1913,7 @@ function downloadBlobFile(fileName, blob) {
 
 function loadSession() {
   try {
-    const current = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+    const current = JSON.parse(sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY) || "null");
     if (current) return current;
     return migrateLegacySession();
   } catch {
@@ -1881,14 +1921,16 @@ function loadSession() {
   }
 }
 
-function saveSession(user) {
+function saveSession(user, keep = true) {
   const session = {
     email: user.email,
     firstName: user.firstName,
     lastName: user.lastName,
     phone: user.phone || ""
   };
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  sessionStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem(SESSION_KEY);
+  (keep ? localStorage : sessionStorage).setItem(SESSION_KEY, JSON.stringify(session));
   return session;
 }
 
@@ -1974,6 +2016,7 @@ function readJsonStorage(storage, key, fallback) {
 function logout(setSession) {
   if (cloud) return cloud.auth.signOut();
   localStorage.removeItem(SESSION_KEY);
+  sessionStorage.removeItem(SESSION_KEY);
   localStorage.removeItem(LEGACY_SESSION_KEY);
   sessionStorage.removeItem(LEGACY_SESSION_KEY);
   setSession(DEV_AUTH_BYPASS ? DEV_SESSION : null);
@@ -1981,7 +2024,10 @@ function logout(setSession) {
 
 function AuthView({ onLogin }) {
   const [mode, setMode] = useState("login");
-  const [form, setForm] = useState({ email: "", password: "", firstName: "", lastName: "", phone: "" });
+  const [form, setForm] = useState(() => ({ email: localStorage.getItem(REMEMBER_EMAIL_KEY) || "", password: "", firstName: "", lastName: "", phone: "" }));
+  const [keep, setKeep] = useState(() => localStorage.getItem(KEEP_SESSION_KEY) === "yes");
+  const [remember, setRemember] = useState(() => Boolean(localStorage.getItem(REMEMBER_EMAIL_KEY)));
+  const [sending, setSending] = useState(false);
   const [message, setMessage] = useState("");
 
   function update(key, value) {
@@ -1992,6 +2038,21 @@ function AuthView({ onLogin }) {
     event.preventDefault();
     setMessage("");
     const email = form.email.trim().toLowerCase();
+
+    if (mode === "reset" && cloud) {
+      if (!email || sending) return;
+      setSending(true);
+      try {
+        const { error } = await cloud.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
+        if (error) throw error;
+        setMessage("Si el correo corresponde a una cuenta, vas a recibir un enlace. Revisa tambien spam.");
+      } catch {
+        setMessage("No se pudo solicitar el enlace. Espera un momento y volve a intentar.");
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
 
     if (!email || !form.password) {
       setMessage("Completá email y contraseña.");
@@ -2004,6 +2065,9 @@ function AuthView({ onLogin }) {
         return;
       }
       try {
+        localStorage.setItem(KEEP_SESSION_KEY, keep ? "yes" : "no");
+        if (remember) localStorage.setItem(REMEMBER_EMAIL_KEY, email);
+        else localStorage.removeItem(REMEMBER_EMAIL_KEY);
         const { data, error } = mode === "register"
           ? await cloud.auth.signUp({
             email, password: form.password,
@@ -2013,7 +2077,9 @@ function AuthView({ onLogin }) {
         if (error) throw error;
         if (!data.session) setMessage("Revisá tu correo para confirmar la cuenta.");
       } catch (error) {
-        setMessage(error.message || "No se pudo conectar con Supabase.");
+        setMessage(error.code === "invalid_credentials" || error.message === "Invalid login credentials"
+          ? "Correo o contraseña incorrectos. Podes recuperar tu contraseña desde aca."
+          : error.message || "No se pudo conectar con Supabase.");
       }
       return;
     }
@@ -2037,7 +2103,7 @@ function AuthView({ onLogin }) {
         createdAt: new Date().toISOString()
       };
       saveUsers([...users, user]);
-      onLogin(saveSession(user));
+      onLogin(saveSession(user, keep));
       return;
     }
 
@@ -2046,7 +2112,16 @@ function AuthView({ onLogin }) {
       setMessage("Email o contraseña incorrectos.");
       return;
     }
-    onLogin(saveSession(user));
+    localStorage.setItem(KEEP_SESSION_KEY, keep ? "yes" : "no");
+    if (remember) localStorage.setItem(REMEMBER_EMAIL_KEY, email);
+    else localStorage.removeItem(REMEMBER_EMAIL_KEY);
+    onLogin(saveSession(user, keep));
+  }
+
+  function changeMode(next) {
+    setMode(next);
+    update("password", "");
+    setMessage("");
   }
 
   return (
@@ -2054,8 +2129,7 @@ function AuthView({ onLogin }) {
       <section className="auth-card">
         <img src="/assets/sin-fondo.png" alt="Imperio Muebles" />
         <span className="kicker">Imperio Muebles System</span>
-        <h1>{mode === "login" ? "Iniciar sesion" : "Crear cuenta"}</h1>
-        <p>{mode === "login" ? "Ingresa con tu email y contraseña." : "Estos datos se cargan una sola vez para identificar usuarios y comunicaciones."}</p>
+        <h1>{mode === "reset" ? "Recuperar contraseña" : mode === "login" ? "Iniciar sesión" : "Crear cuenta"}</h1>
         <form onSubmit={submit} className="auth-form">
           {mode === "register" ? (
             <>
@@ -2064,18 +2138,62 @@ function AuthView({ onLogin }) {
               <label>Telefono<input value={form.phone} onChange={event => update("phone", event.target.value)} /></label>
             </>
           ) : null}
-          <label>Email<input type="email" value={form.email} onChange={event => update("email", event.target.value)} /></label>
-          <label>Contraseña<input type="password" value={form.password} onChange={event => update("password", event.target.value)} /></label>
-          {message ? <div className="auth-message">{message}</div> : null}
-          <button type="submit">{mode === "login" ? "Ingresar" : "Crear cuenta"}</button>
+          <label>Email<input type="email" name="username" autoComplete="username" required value={form.email} onChange={event => update("email", event.target.value)} /></label>
+          {mode !== "reset" && <label>Contraseña<input type="password" name="password" required
+            autoComplete={mode === "login" ? "current-password" : "new-password"} value={form.password} onChange={event => update("password", event.target.value)} /></label>}
+          {mode === "login" && <div className="auth-options">
+            <ToggleControl checked={keep} onChange={setKeep}>Mantener sesión abierta</ToggleControl>
+            <ToggleControl checked={remember} onChange={setRemember}>Recordar mi correo</ToggleControl>
+          </div>}
+          {message ? <div className="auth-message" role="status">{message}</div> : null}
+          <button type="submit" disabled={sending}>{mode === "reset" ? "Enviar enlace" : mode === "login" ? "Ingresar" : "Crear cuenta"}</button>
         </form>
-        <button type="button" className="link-button" onClick={() => { setMode(mode === "login" ? "register" : "login"); setMessage(""); }}>
+        {cloud && mode === "login" && <button type="button" className="link-button" onClick={() => changeMode("reset")}>Olvidé mi contraseña</button>}
+        <button type="button" className="link-button" disabled={sending} onClick={() => changeMode(mode === "login" ? "register" : "login")}>
           {mode === "login" ? "Crear cuenta nueva" : "Ya tengo cuenta"}
         </button>
         {!cloud && <small>Modo local de prueba.</small>}
       </section>
     </main>
   );
+}
+
+function PasswordChangeView({ onDone }) {
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(event) {
+    event.preventDefault();
+    const inputs = new FormData(event.currentTarget);
+    const password = inputs.get("password");
+    if (password !== inputs.get("confirm")) {
+      setMessage("Las contraseñas no coinciden.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const { error } = await cloud.auth.updateUser({ password });
+      if (error) throw error;
+      onDone();
+    } catch (error) {
+      setMessage(error.message || "No se pudo cambiar la contraseña.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <main className="auth-shell"><section className="auth-card">
+    <h1>Nueva contraseña</h1>
+    <form className="auth-form" onSubmit={submit}>
+      <label>Nueva contraseña<input type="password" name="password" autoComplete="new-password" minLength={6} required /></label>
+      <label>Repetir contraseña<input type="password" name="confirm" autoComplete="new-password" minLength={6} required /></label>
+      {message && <div className="auth-message" role="alert">{message}</div>}
+      <button type="submit" disabled={busy}>Guardar contraseña</button>
+      <button type="button" className="secondary" disabled={busy} onClick={async () => {
+        const { error } = await cloud.auth.signOut({ scope: "local" });
+        if (error) setMessage(error.message);
+        else onDone();
+      }}>Cancelar</button>
+    </form>
+  </section></main>;
 }
 
 function NavMenu({ id, title, active = false, openMenu, setOpenMenu, children }) {
@@ -2247,18 +2365,18 @@ function WorkBrief({ form, save, onNext, onPhotoDesign }) {
         </div>
       </div>
 
-      <section className="card form-section-block">
-        <SectionHead number="01" title="Datos del cliente" text="Identificacion basica para encontrar y seguir el trabajo." />
+      <details className="card form-section-block brief-fold" open>
+        <summary>Datos del cliente</summary>
         <div className="form-grid">
           <label data-guide="brief-client">Nombre<input value={form.client.firstName} onChange={event => update("client", "firstName", event.target.value)} /></label>
           <label>Apellido<input value={form.client.lastName} onChange={event => update("client", "lastName", event.target.value)} /></label>
           <label>Telefono<input value={form.client.phone} onChange={event => update("client", "phone", event.target.value)} /></label>
           <label>Direccion<input value={form.client.address} onChange={event => update("client", "address", event.target.value)} /></label>
         </div>
-      </section>
+      </details>
 
-      <section className="card form-section-block">
-        <SectionHead number="02" title="Ambientes" text="Puede ser un placard en dormitorio, un baño, una cocina, living o varios ambientes dentro del mismo proyecto." />
+      <details className="card form-section-block brief-fold">
+        <summary>Ambientes y fotos</summary>
         <div className="environment-list">
           {form.environments.map((environment, index) => (
             <article className="mini-card" key={environment.id}>
@@ -2320,12 +2438,10 @@ function WorkBrief({ form, save, onNext, onPhotoDesign }) {
           ))}
         </div>
         <button type="button" className="secondary" onClick={addEnvironment}>Agregar otro ambiente</button>
-      </section>
+      </details>
 
       <MeasuredChecklist
-        number="03"
         title="Instalaciones"
-        text="Marca lo que exista en el lugar y anota medidas para que despues el plano y el mueble lo respeten."
         labels={INSTALLATION_LABELS}
         values={form.installations}
         environments={form.environments}
@@ -2333,17 +2449,15 @@ function WorkBrief({ form, save, onNext, onPhotoDesign }) {
       />
 
       <MeasuredChecklist
-        number="04"
-        title="Obstaculos"
-        text="Columnas, vigas, caños, molduras o zocalos pueden cambiar medidas, cortes o ubicacion de piezas."
+        title="Obstáculos"
         labels={OBSTACLE_LABELS}
         values={form.obstacles}
         environments={form.environments}
         onChange={(key, patch) => updateMeasuredGroup("obstacles", key, patch)}
       />
 
-      <section className="card form-section-block">
-        <SectionHead number="05" title="Datos adicionales del mueble" text="Aca se anota lo que el cliente pide antes de entrar al editor visual." />
+      <details className="card form-section-block brief-fold">
+        <summary>Datos adicionales del mueble</summary>
         <div className="form-grid">
           <label>Tipo de mueble<input placeholder="Placard, bajo mesada, alacena..." value={form.furniture.type} onChange={event => update("furniture", "type", event.target.value)} /></label>
           <label>Alto<input type="number" value={form.furniture.height} onChange={event => update("furniture", "height", event.target.value)} /></label>
@@ -2355,10 +2469,10 @@ function WorkBrief({ form, save, onNext, onPhotoDesign }) {
           <label>Interior<input placeholder="Blanco, color, combinado..." value={form.furniture.interior} onChange={event => update("furniture", "interior", event.target.value)} /></label>
           <label className="form-wide">Detalles pedidos por el cliente<textarea placeholder="Cajones, estantes, percheros, botineros, organizador, baulera, distribucion deseada..." value={form.furniture.details} onChange={event => update("furniture", "details", event.target.value)} /></label>
         </div>
-      </section>
+      </details>
 
-      <section className="card form-section-block">
-        <SectionHead number="06" title="Observaciones generales" text="Todo lo que pueda servir para presupuestar, diseñar o revisar antes de fabricar." />
+      <details className="card form-section-block brief-fold">
+        <summary>Observaciones generales</summary>
         <HandleProfileControl value={form.placard?.handleProfile} onChange={handleProfile => save({
           ...form, placard: { ...form.placard, handleProfile }
         })} />
@@ -2366,9 +2480,12 @@ function WorkBrief({ form, save, onNext, onPhotoDesign }) {
           ...form, placard: { ...form.placard, handleFinish }
         })} />
         <textarea value={form.observations} onChange={event => save({ ...form, observations: event.target.value })} placeholder="Ejemplo: pared fuera de escuadra, cliente quiere puertas color roble, revisar toma corriente al fondo, confirmar tiradores." />
-      </section>
+      </details>
 
-      <PhotoDesign form={form} onApply={onPhotoDesign} />
+      <details className="card form-section-block brief-fold">
+        <summary>Diseñar desde una foto</summary>
+        <PhotoDesign form={form} onApply={onPhotoDesign} />
+      </details>
       <div className="bottom-actions">
         <button type="button" onClick={onNext}>Continuar a nuevo mueble</button>
       </div>
@@ -2674,27 +2791,23 @@ function NewFurniture({ form, save, openEditor }) {
         </div>
       </div>
 
-      <section className="furniture-picker">
+      <section className="furniture-picker furniture-picker-compact" aria-label="Tipo de mueble">
         {FURNITURE_TYPES.filter(type => !complementary.includes(type.id)).map(type => (
           <button
             type="button"
             key={type.id}
             className={form.selectedFurnitureType === type.id ? "furniture-card selected" : "furniture-card"}
+            aria-pressed={form.selectedFurnitureType === type.id}
             onClick={() => selectType(type.id)}
           >
             <FurnitureSketch type={type.id} />
             <span className="furniture-title">{type.title}</span>
-            <span className="furniture-description">{type.description}</span>
-            <span className="furniture-tags">
-              {type.parts.map(part => <em key={part}>{part}</em>)}
-            </span>
           </button>
         ))}
         <button type="button" className="furniture-card" aria-expanded={showComplementary}
           aria-controls="complementary-furniture" onClick={() => setShowComplementary(value => !value)}>
           <FurnitureSketch type="repisa" />
           <span className="furniture-title">Muebles complementarios</span>
-          <span className="furniture-description">Sobrearmario, sobredespensero y repisa</span>
         </button>
       </section>
       {showComplementary && <div id="complementary-furniture" className="page-head-actions complementary-furniture">
@@ -2703,12 +2816,8 @@ function NewFurniture({ form, save, openEditor }) {
             aria-pressed={form.selectedFurnitureType === type.id} onClick={() => selectType(type.id)}>{type.title}</button>)}
       </div>}
 
-      <section className="card form-section-block">
-        <SectionHead
-          number="03"
-          title={selectedType ? `Datos iniciales: ${selectedType.title}` : "Datos iniciales"}
-          text="Estos datos son solo el punto de partida. En el editor se van a poder mover piezas, cambiar medidas y elegir colores por pieza."
-        />
+      {form.selectedFurnitureType !== "cocina" && <details className="card form-section-block brief-fold" open>
+        <summary>{selectedType ? `Datos iniciales: ${selectedType.title}` : "Datos iniciales"}</summary>
         <div className="form-grid">
           <label>Alto<input type="number" value={form.furniture.height} onChange={event => updateInitialFurniture("height", event.target.value)} /></label>
           <label>Ancho<input type="number" value={form.furniture.width} onChange={event => updateInitialFurniture("width", event.target.value)} /></label>
@@ -2716,7 +2825,7 @@ function NewFurniture({ form, save, openEditor }) {
           <label>Color pedido<input value={form.furniture.color} onChange={event => updateInitialFurniture("color", event.target.value)} /></label>
           <label className="form-wide">Pedido del cliente<textarea value={form.furniture.details} onChange={event => updateInitialFurniture("details", event.target.value)} placeholder="Ejemplo: un placard con tres celdas, puertas corredizas, cajones a la izquierda, perchero al centro y estantes a la derecha." /></label>
         </div>
-      </section>
+      </details>}
 
       {form.selectedFurnitureType === "cocina" ? (
         <section className="card form-section-block kitchen-setup-card">
@@ -2751,7 +2860,7 @@ function NewFurniture({ form, save, openEditor }) {
           </div>
           {kitchenPlanner.includeIsland ? (
             <div className="form-grid kitchen-planner-grid">
-              <label>Ancho isla<input type="number" value={kitchenPlanner.islandWidth} onChange={event => updateKitchenPlanner("islandWidth", Number(event.target.value) || 0)} /></label>
+              <label>Ancho disponible para la isla<input type="number" value={islandWorkspaceWidth(kitchenPlanner)} readOnly /></label>
               <label>Alto isla<input type="number" value={kitchenPlanner.islandHeight} onChange={event => updateKitchenPlanner("islandHeight", Number(event.target.value) || 0)} /></label>
               <label>Profundidad isla<input type="number" value={kitchenPlanner.islandDepth} onChange={event => updateKitchenPlanner("islandDepth", Number(event.target.value) || 0)} /></label>
             </div>
@@ -3283,10 +3392,14 @@ function LibraryView({ view, form, save, setView }) {
 
 function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, selectedType }) {
   const [renderView, setRenderView] = useState(false);
+  const [islandPlacementRequest, openIslandPlacement] = useReducer(count => count + 1, 0);
   const [inspectorTab, setInspectorTab] = useState("module");
   const [resizeNeighbors, setResizeNeighbors] = useState(true);
   const [surveyEnvironment, setSurveyEnvironment] = useState(() => form.kitchenLayout?.surveyEnvironmentId || "");
   const [showInstallations, setShowInstallations] = useState(true);
+  const [surveySelection, setSurveySelection] = useState(null);
+  const [surveyPreview, setSurveyPreview] = useState(null);
+  const surveyDrag = useRef(null);
   const [showObstacles, setShowObstacles] = useState(true);
   const [showIslandRear, setShowIslandRear] = useState(false);
   const [modelId, setModelId] = useState(KITCHEN_MODELS[0].id);
@@ -3298,11 +3411,12 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
   const canvasRef = React.useRef(null);
   const canvasScrollRef = React.useRef(null);
   const [mobileCanvasWidth, setMobileCanvasWidth] = useState(0);
-  const [fitMobileCanvas, setFitMobileCanvas] = useState(true);
+  const [planZoom, setPlanZoom] = useState(100);
+  const [showHandleTools, setShowHandleTools] = useState(false);
   useEffect(() => {
     const host = canvasScrollRef.current;
     if (!host) return undefined;
-    const observer = new ResizeObserver(() => setMobileCanvasWidth(window.matchMedia("(max-width: 760px)").matches ? host.clientWidth - 24 : 0));
+    const observer = new ResizeObserver(() => setMobileCanvasWidth(Math.max(0, host.clientWidth - 24)));
     observer.observe(host);
     return () => observer.disconnect();
   }, []);
@@ -3311,6 +3425,7 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
   const activeWall = getKitchenWallSpec(planner, activeWallId);
   const environmentId = surveyEnvironment || form.environments?.[0]?.id;
   const surveyZones = getFurnitureSurveyZones(form, environmentId, activeWallId, activeWall);
+  const activeSurvey = surveyZones.find(zone => zone.id === surveySelection);
   const allModules = sortKitchenModulesForView(kitchenModulesFromForm(form));
   const modules = allModules.filter(module => (module.wallId || "principal") === activeWallId);
   const layoutMode = planner.mode || "lineal";
@@ -3320,7 +3435,7 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
   const selected = modules.find(module => module.id === selectedId) || modules[0];
   const bounds = kitchenCanvasBounds(modules, planner);
   const emptySpaces = kitchenEmptySpacesForWall(modules, activeWall);
-  const canvasScale = fitMobileCanvas && mobileCanvasWidth > 0 ? Math.max(2.4, bounds.width / mobileCanvasWidth) : 2.4;
+  const canvasScale = (mobileCanvasWidth > 0 ? bounds.width / mobileCanvasWidth : 2.4) / (planZoom / 100);
   const surveyWarnings = modules.flatMap(module => {
     const edges = cabinetSurveyPieces(module, BOARD_THICKNESS);
     return surveyZones.flatMap(point => [
@@ -3346,8 +3461,8 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
       if (face.contentMode !== "drawers" || !(Number(face.drawerSmall) > 0 || Number(face.drawerLarge) > 0)) return [];
       if (!fittingGuideLength(depth - 50)) return [`${module.name} (${label}): la profundidad no admite una guía estándar del placard.`];
       const stack = Number(face.drawerSmall || 0) * 140 + Number(face.drawerLarge || 0) * (module.type === "bajoMesada" ? 285 : 300);
-      if (module.type === "bajoMesada" && module.wallId !== "island"
-        ? !baseDrawerLayout(face, module.height).length : stack > module.height - BOARD_THICKNESS)
+      if (!pulloutAccessory(face) && (module.type === "bajoMesada" && module.wallId !== "island"
+        ? !baseDrawerLayout(face, module.height).length : stack > module.height - BOARD_THICKNESS))
         return [`${module.name} (${label}): los frentes de cajón no entran en altura.`];
       if (module.rear) return [`${module.name} (${label}): las guías de doble frente requieren definir el apoyo antes de perforar.`];
       return [];
@@ -3381,8 +3496,21 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
     const activeLayout = normalizeKitchenLayout(form.kitchenLayout, form);
     const currentWallId = activeLayout.wallView || "principal";
     const currentWall = getKitchenWallSpec(activeLayout, currentWallId);
+    const oldById = new Map(activeLayout.modules.map(module => [module.id, module]));
+    const placement = kitchenIslandPlacement(activeLayout, activeLayout.modules);
     const normalizedActive = sortKitchenModulesForView(nextModules)
-      .map((module, index) => normalizeKitchenModule({ ...module, wallId: currentWallId }, index, form))
+      .map((module, index) => {
+        const normalized = normalizeKitchenModule({ ...module, wallId: currentWallId }, index, form);
+        const previous = oldById.get(normalized.id);
+        if (normalized.floorPosition && previous) {
+          const delta = normalized.x - previous.x;
+          const { x, z } = normalized.floorPosition;
+          const floor = kitchenFloorRect(activeLayout, normalized, placement);
+          normalized.floorPosition = moveKitchenFloorRect(floor, x + (currentWallId === "lateral" ? 0 : delta),
+            z + (currentWallId === "lateral" ? delta * (activeLayout.sideWallPosition === "izquierda" ? -1 : 1) : 0), placement);
+        }
+        return normalized;
+      })
       .map(module => clampKitchenModuleToWall(module, currentWall))
       .flatMap(splitKitchenDoorModule);
     const otherModules = activeLayout.modules.filter(module => (module.wallId || "principal") !== currentWallId);
@@ -3468,6 +3596,23 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
     });
   }
 
+  function moveSurvey(zone, rect) {
+    const position = surveyPosition(zone, rect, activeWall);
+    const group = form[zone.group];
+    const entry = group[zone.key];
+    save({ ...form, [zone.group]: { ...group, [zone.key]: {
+      ...entry, points: entry.points.map(point => point.id === zone.id ? {
+        ...point, ...position, width: rect.width, height: rect.height, depth: rect.depth
+      } : point)
+    } } });
+  }
+
+  function surveyDragRect(event, drag) {
+    const rect = { ...drag.zone.rect, x: drag.zone.rect.x + (event.clientX - drag.x) * canvasScale,
+      y: drag.zone.rect.y + (event.clientY - drag.y) * canvasScale };
+    return surveyRect({ ...drag.zone, ...surveyPosition(drag.zone, rect, activeWall) }, activeWall);
+  }
+
   function updateSelected(key, value) {
     if (!selected) return;
     if (key === "width") {
@@ -3537,19 +3682,21 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
     const width = Number(value);
     const height = Number(dimensions.height ?? selected.height);
     const depth = Number(dimensions.depth ?? selected.depth);
-    if (!(width >= 150 && width <= activeWall.width && height > 0 && height <= activeWall.height && depth > 0)) {
+    const maxWidth = activeWallId === "island" ? planner.plannerWidth : activeWall.width;
+    if (!(width >= 150 && width <= maxWidth && height > 0 && height <= activeWall.height && depth > 0)) {
       setMeasureNotice("El ancho, alto y profundidad deben ser válidos y el módulo debe entrar en la pared activa.");
       return;
     }
-    const resized = { ...selected, width, height, depth, x: Math.min(selected.x, activeWall.width - width),
+    const resized = { ...selected, width, height, depth, x: Math.min(selected.x, maxWidth - width),
       y: Math.min(selected.y + selected.height - height, activeWall.height - height) };
     if (selected.modelId?.startsWith("blind-") && (width !== 2 * depth + 25 || depth > 603)) {
       setMeasureNotice("Esquinero ciego: el ancho debe ser el doble de la profundidad más 25 mm. La hoja no puede superar 600 mm.");
       return;
     }
     resized.y = Math.max(0, resized.y);
+    if (width !== selected.width) resized.keepManualWidth = true;
     accommodateKitchenDoorWidths(resized);
-    if (!resizeNeighbors || width === selected.width) {
+    if (!resizeNeighbors || width === selected.width || selected.wallId === "island") {
       commitModules(modules.map(module => module.id === selected.id ? resized : module), selected.id);
       setMeasureNotice("Medidas aplicadas.");
       return;
@@ -3566,7 +3713,8 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
       if (remaining < 150) continue;
       const freed = runs.has(row) ? 0 : Math.max(0, selected.width - resized.width);
       const fitted = Math.min(remaining, 1200, module.width + freed);
-      next.push(accommodateKitchenDoorWidths({ ...module, x: cursor, width: fitted }));
+      next.push(accommodateKitchenDoorWidths({ ...module, x: cursor, width: fitted,
+        keepManualWidth: module.keepManualWidth || fitted !== module.width }));
       runs.set(row, cursor + fitted);
     }
     commitModules([...next, resized], selected.id);
@@ -3675,6 +3823,7 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
       if (geometry) commitModules(modules.map(item => {
         if (item.id !== draggingModule.id) return item;
         const next = { ...item, ...geometry };
+        if (draggingModule.edge && next.width !== item.width) next.keepManualWidth = true;
         if (draggingModule.edge) accommodateKitchenDoorWidths(next);
         return next;
       }), draggingModule.id);
@@ -3724,34 +3873,48 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
       setAddNotice(`${label} de ${candidate.width} × ${candidate.height} mm no entra en ${activeWall.label}. Cambiá las medidas o elegí otra pared.`);
       return;
     }
+    const hood = id === "hood-upper" ? modules.find(module => module.id === selected?.id && module.type === "campana") : null;
     const module = { ...candidate,
-      x: Math.round((activeWall.width - candidate.width) / 2),
-      y: Math.round((activeWall.height - candidate.height) / 2) };
+      x: hood ? Math.round(hood.x + (hood.width - candidate.width) / 2) : Math.round((activeWall.width - candidate.width) / 2),
+      y: hood ? hood.y - candidate.height : id === "hood" || id === "hood-upper"
+        ? defaultKitchenModuleY(type, candidate.height, activeWall.height)
+        : Math.round((activeWall.height - candidate.height) / 2) };
     commitModules([...modules, module], module.id);
-    setAddNotice(`${label} agregado y seleccionado en el centro de ${activeWall.label}.`);
+    setAddNotice(`${label} agregado y seleccionado en ${activeWall.label}.`);
   }
 
-  function addIsland() {
+  function addIsland(type = "isla") {
     const nextLayout = {
       ...normalizeKitchenLayout(form.kitchenLayout, form),
       includeIsland: true,
       wallView: "island"
     };
     const islandWall = getKitchenWallSpec(nextLayout, "island");
+    const existing = allModules.filter(item => item.wallId === "island");
+    const preset = KITCHEN_MODULE_PRESETS[type];
     const candidate = {
-      ...makeKitchenModule("isla", allModules.length, form),
-      name: `Isla ${allModules.filter(item => (item.wallId || "principal") === "island").length + 1}`,
+      ...makeKitchenModule(type, allModules.length, form),
+      name: `${preset.title} ${existing.length + 1}`,
       wallId: "island",
-      width: KITCHEN_MODULE_PRESETS.bajoMesada.width,
+      width: preset.width,
       depth: KITCHEN_MODULE_PRESETS.bajoMesada.depth,
       x: 0,
-      y: defaultKitchenModuleY("isla", KITCHEN_MODULE_PRESETS.bajoMesada.height, islandWall.height),
+      y: defaultKitchenModuleY(type, preset.height, islandWall.height),
       zone: "island",
       visibleLeft: true,
       visibleRight: true,
       visibleTop: true
     };
-    const placement = findKitchenModulePlacement(allModules.filter(item => item.wallId === "island"), candidate, islandWall);
+    if (type === "desayunador" && existing.length) {
+      const neighbor = [...existing].sort((a, b) => (b.x + b.width) - (a.x + a.width))[0];
+      candidate.height = islandWall.height - neighbor.y;
+      candidate.depth = neighbor.depth;
+    }
+    const end = Math.max(0, ...existing.map(item => item.x + item.width));
+    const roomWidth = getKitchenWallSpec(nextLayout, "principal").width;
+    const placement = type === "desayunador" && end + candidate.width <= roomWidth
+      ? { x: end, y: Math.max(0, islandWall.height - candidate.height), width: candidate.width, height: candidate.height }
+      : findKitchenModulePlacement(existing, candidate, getKitchenWallSpec(nextLayout, "island"));
     if (!placement || placement.width !== candidate.width || placement.height !== candidate.height) {
       setEditorNotice("No hay espacio para otro módulo estándar en la isla.");
       return;
@@ -3774,6 +3937,14 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
     commitModules(next, next[0]?.id || "");
   }
 
+  function duplicateSelected() {
+    if (!selected) return;
+    const placement = findKitchenModulePlacement(modules, selected, activeWall);
+    if (!placement) { setEditorNotice("No hay un espacio libre para duplicar este mueble en la vista actual."); return; }
+    const copy = { ...selected, ...placement, id: crypto.randomUUID(), name: `${selected.name} (copia)` };
+    commitModules([...modules, copy], copy.id);
+  }
+
   function showEditorPanel(id) {
     const panel = document.getElementById(id);
     if (!panel) return;
@@ -3792,17 +3963,35 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
       kitchenLayout: { ...planner, modules: allModules.map(module =>
         id === "__all__" || module.id === id ? {
           ...module,
-          ...(field === "body" ? { interiorColor: material, exteriorColor: material } : { [field]: material }),
+          ...(field === "all" ? { interiorColor: material, exteriorColor: material, frontColor: material }
+            : field === "body" ? { interiorColor: material, exteriorColor: material } : { [field]: material }),
           ...(field === "exteriorColor" ? { frontColor: material } : {}),
-          ...(module.rear && (field === "exteriorColor" || field === "frontColor")
-            ? { rear: { ...module.rear, frontColor: material } } : {})
+          ...(module.rear && (field === "all" || field === "exteriorColor" || field === "frontColor")
+            ? { rear: { ...module.rear, frontColor: material,
+              ...(field === "all" ? { interiorColor: material, exteriorColor: material } : {}) } } : {})
         } : module) }
     });
+  }
+
+  function applyAllHandles(handles, handleProfile, handleFinish) {
+    const patch = { handles, handleProfile, handleFinish };
+    save({ ...form, furniture: { ...form.furniture, handles }, kitchenLayout: { ...planner,
+      modules: allModules.map(module => ({ ...module, ...patch, ...(module.rear ? { rear: { ...module.rear, ...patch } } : {}) }))
+    } });
+    setEditorNotice("Tiradores aplicados a todos los muebles de la cocina.");
   }
 
   function clearAllModules() {
     commitModules([], "");
     setEditorNotice("Se eliminaron los modulos de esta vista.");
+  }
+
+  function moveBreakfast(side) {
+    if (!selected || activeWallId !== "island") return;
+    const next = moveBreakfastToIslandSide(modules, selected.id, side, planner.plannerWidth);
+    if (!next) { setEditorNotice("No hay espacio para ubicar el desayunador en ese lado de la isla."); return; }
+    commitModules(next, selected.id);
+    setEditorNotice("");
   }
 
   function moveSelected(dx, dy) {
@@ -3857,6 +4046,7 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
         <div role="group" aria-label="Vistas">
           <button type="button" className={!renderView ? "selected" : "secondary"} aria-pressed={!renderView}
             onClick={() => setRenderView(false)}>Plano</button>
+          <button type="button" className="secondary" onClick={() => { setRenderView(false); openIslandPlacement(); }}>Planta del ambiente</button>
           <button type="button" className={renderView ? "selected" : "secondary"} data-guide="room-view"
             aria-pressed={renderView} onClick={() => setRenderView(true)}>Render</button>
         </div>
@@ -3868,15 +4058,20 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
         <div role="group" aria-label="Muebles">
           {activeWallId !== "island" && <button type="button" className="secondary" onClick={() => { setRenderView(false); showEditorPanel("kitchen-add-panel"); }}>Agregar mueble</button>}
           <button type="button" className="secondary" disabled={!selected} onClick={() => { setInspectorTab("module"); showEditorPanel("kitchen-properties"); }}>Editar</button>
+          <button type="button" className="secondary" disabled={!selected} onClick={duplicateSelected}>Duplicar</button>
+          <button type="button" className="secondary" disabled={!allModules.length} aria-expanded={showHandleTools}
+            onClick={() => setShowHandleTools(value => !value)}>Tiradores de toda la cocina</button>
           <button type="button" className="secondary" data-guide="kitchen-led-tool" disabled={!selected} onClick={() => { setInspectorTab("lights"); showEditorPanel("kitchen-properties"); }}>Iluminación</button>
           <button type="button" className="secondary danger" disabled={!selected} onClick={removeSelected}>Quitar</button>
         </div>
         <button type="button" className="secondary" data-guide="island-tool" onClick={() => {
           setRenderView(false);
+          openIslandPlacement();
           if (allModules.some(module => module.wallId === "island")) setActiveKitchenWall("island");
           else addIsland();
-        }}>{allModules.some(module => module.wallId === "island") ? "Ubicar isla" : "Crear isla"}</button>
+        }}>{allModules.some(module => module.wallId === "island") ? "Ubicar isla en planta" : "Crear isla"}</button>
       </div>
+      {showHandleTools && <KitchenHandleTools onApply={(...args) => { applyAllHandles(...args); setShowHandleTools(false); }} />}
       <section className={renderView ? "kitchen-editor-layout studio-layout is-render" : "kitchen-editor-layout studio-layout"}>
         <aside className="card kitchen-module-panel" hidden={renderView}>
           <details className="kitchen-editor-fold">
@@ -3889,9 +4084,17 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
 
           <div className="kitchen-recommend-card">
             <span className="kicker">Medidas del ambiente</span>
-            <label>{activeWallId === "island" ? "Ancho isla" : "Ancho de esta pared"}
-              <input type="number" value={activeWall.width} onChange={event => updateActiveWallDimension("width", event.target.value)} />
-            </label>
+            {activeWallId === "island" ? <label>Ancho disponible para la isla
+              <input type="number" value={activeWall.width} readOnly />
+            </label> : <label>Ancho de esta pared
+              <input type="number" key={activeWall.width} defaultValue={activeWall.width} onBlur={event => {
+                const width = event.target.valueAsNumber;
+                if (Number.isFinite(width) && width > 0 && width !== activeWall.width) {
+                  updateActiveWallDimension("width", width);
+                }
+                event.target.value = activeWall.width;
+              }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} />
+            </label>}
             <label>{activeWallId === "island" ? "Alto isla" : "Alto de esta pared"}
               <input type="number" value={activeWall.height} onChange={event => updateActiveWallDimension("height", event.target.value)} />
             </label>
@@ -3911,6 +4114,11 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
           </div>
 
           </details>
+          <details className="kitchen-editor-fold">
+            <summary>Mesada y bacha</summary>
+            <KitchenCounterFields value={planner.counters[activeWallId]} modules={modules} island={activeWallId === "island"}
+              onChange={value => updatePlanner("counters", { ...planner.counters, [activeWallId]: value })} />
+          </details>
           {activeWallId !== "island" && <details className="kitchen-editor-fold" id="kitchen-add-panel" open>
           <summary data-guide="kitchen-add">Agregar muebles</summary>
           <form className="form-grid" noValidate onSubmit={addModule}>
@@ -3919,10 +4127,10 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
               {KITCHEN_MODELS.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
             </select>
           </label>
-          <div className="form-wide form-grid" key={modelId}>
+          <div className="form-wide kitchen-add-measures" key={modelId}>
             {[["newWidth", "Ancho", "width", 150], ["newHeight", "Alto", "height", 1], ["newDepth", "Profundidad", "depth", 1]].map(([name, label, field, min]) => {
               const model = KITCHEN_MODELS.find(item => item.id === modelId);
-              return <label key={name}>{label} (mm)<input type="number" name={name} min={min} required
+              return <label key={name}>{label} (mm)<input type="number" name={name} min={min} step="any" required
                 defaultValue={model[field] ?? KITCHEN_MODULE_PRESETS[model.type][field]} /></label>;
             })}
           </div>
@@ -3969,12 +4177,27 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
               </button>
             ) : null}
           </div>
-          {activeWallId === "island" && <IslandPlacement layout={planner} modules={allModules}
-            onChange={patch => save({ ...form, kitchenLayout: { ...planner, ...patch } })} />}
-          {mobileCanvasWidth > 0 && <button type="button" className="secondary" onClick={() => setFitMobileCanvas(value => !value)}>
-            {fitMobileCanvas ? "Ampliar plano" : "Ajustar a pantalla"}
-          </button>}
-          <div className="kitchen-canvas-scroll" ref={canvasScrollRef} data-fit-mobile={fitMobileCanvas}>
+          {(activeWallId === "island" || islandPlacementRequest > 0) && <IslandPlacement layout={planner} modules={allModules} openRequest={islandPlacementRequest}
+            onChange={(patch, edits = {}) => save({ ...form, kitchenLayout: { ...planner, ...patch,
+              modules: allModules.map(module => edits[module.id] ? { ...module, ...edits[module.id] } : module)
+            } })} />}
+          {activeWallId === "island" && <div className="kitchen-toolstrip">
+            <button type="button" className="secondary" onClick={() => addIsland()}>Agregar otro módulo de isla</button>
+            <button type="button" className="secondary" onClick={() => addIsland("desayunador")}>Agregar desayunador</button>
+            {selected?.type === "desayunador" && <>
+              <button type="button" className="secondary" onClick={() => moveBreakfast("left")}>Desayunador a la izquierda</button>
+              <button type="button" className="secondary" onClick={() => moveBreakfast("right")}>Desayunador a la derecha</button>
+            </>}
+          </div>}
+          <div className="kitchen-toolstrip" role="group" aria-label="Zoom del plano">
+            <button type="button" className="secondary" aria-label="Alejar plano" disabled={planZoom <= 50}
+              onClick={() => setPlanZoom(value => value - 10)}>−</button>
+            <output aria-label="Zoom">{planZoom}%</output>
+            <button type="button" className="secondary" aria-label="Acercar plano" disabled={planZoom >= 250}
+              onClick={() => setPlanZoom(value => value + 10)}>+</button>
+            <button type="button" className="secondary" onClick={() => setPlanZoom(100)}>Ajustar a pantalla</button>
+          </div>
+          <div className="kitchen-canvas-scroll" ref={canvasScrollRef} data-fit-mobile={planZoom <= 100}>
             <div
               className={draggingModule ? "kitchen-canvas is-dragging" : "kitchen-canvas"}
               ref={canvasRef}
@@ -4001,6 +4224,7 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
                   resizable={!(activeWallId === "island" && showIslandRear)}
                   scale={canvasScale}
                   onSelect={() => {
+                    setSurveySelection(null);
                     if (selected?.id !== module.id) commitModules(modules, module.id);
                     setInspectorTab("module");
                     const panel = document.getElementById("kitchen-properties");
@@ -4013,14 +4237,57 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
                 />
               ))}
               <span className="kitchen-floor-line" />
-              {surveyZones.filter(point => point.group === "installations" ? showInstallations : showObstacles).map(({ id, group, rect, label }) => (
-                <span key={id} className={`kitchen-survey-marker ${group}`} title={label}
-                  style={{ left: rect.x / canvasScale, top: rect.y / canvasScale, width: rect.width / canvasScale, height: rect.height / canvasScale }}>
-                  {label}
-                </span>
-              ))}
+              {surveyZones.filter(point => point.group === "installations" ? showInstallations : showObstacles).map(zone => {
+                const { id, group, label } = zone;
+                const rect = surveyPreview?.id === id ? surveyPreview.rect : zone.rect;
+                return <button type="button" key={id} className={`kitchen-survey-marker ${group}`}
+                  aria-label={label} data-tooltip={label} data-tooltip-side={rect.x > activeWall.width / 2 ? "left" : "right"}
+                  aria-pressed={surveySelection === id}
+                  onClick={() => setSurveySelection(id)}
+                  onPointerDown={event => {
+                    if (event.button !== 0) return;
+                    event.stopPropagation();
+                    setSurveySelection(id);
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    surveyDrag.current = { zone, pointer: event.pointerId, x: event.clientX, y: event.clientY };
+                  }}
+                  onPointerMove={event => {
+                    const drag = surveyDrag.current;
+                    if (drag?.pointer === event.pointerId) setSurveyPreview({ id, rect: surveyDragRect(event, drag) });
+                  }}
+                  onPointerUp={event => {
+                    const drag = surveyDrag.current;
+                    if (drag?.pointer !== event.pointerId) return;
+                    surveyDrag.current = null;
+                    setSurveyPreview(null);
+                    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 2) moveSurvey(zone, surveyDragRect(event, drag));
+                  }}
+                  onPointerCancel={() => { surveyDrag.current = null; setSurveyPreview(null); }}
+                  style={{ left: rect.x / canvasScale, top: rect.y / canvasScale, width: rect.width / canvasScale, height: rect.height / canvasScale }} />;
+              })}
+              {(activeSurvey || (selected && !showIslandRear)) && <KitchenPositionDimensions
+                rect={activeSurvey ? surveyPreview?.rect || activeSurvey.rect : { ...selected, ...dragPreview }}
+                wall={activeWall} scale={canvasScale} />}
             </div>
           </div>
+          {(activeSurvey || (selected && !showIslandRear)) && <div className="kitchen-position-fields compact-form-grid form-grid">
+            <strong className="form-wide">{activeSurvey?.label || selected?.name}</strong>
+            <KitchenPositionInput label="Desde la izquierda" value={activeSurvey?.rect.x ?? selected?.x}
+              onChange={x => activeSurvey ? moveSurvey(activeSurvey, { ...activeSurvey.rect, x }) : updateSelected("x", x)} />
+            <KitchenPositionInput label="Desde el piso" value={activeWall.height - (activeSurvey?.rect.y ?? selected.y) - (activeSurvey?.rect.height ?? selected.height)}
+              onChange={floor => activeSurvey ? moveSurvey(activeSurvey, { ...activeSurvey.rect, y: activeWall.height - activeSurvey.rect.height - floor })
+                : updateSelected("y", activeWall.height - selected.height - floor)} />
+            {activeSurvey && [["width", "Ancho"], ["height", "Alto"], ["depth", "Saliente"]].map(([field, label]) =>
+              <KitchenPositionInput key={field} label={label} value={activeSurvey.rect[field]}
+                onChange={value => moveSurvey(activeSurvey, resizeSurveyRect(activeSurvey.rect, field, value, activeWall))} />)}
+            {activeSurvey && surveyPreview ? <small className="form-wide">
+              Desplazamiento: {Math.round(surveyPreview.rect.x - activeSurvey.rect.x)} mm horizontal,
+              {" "}{Math.round(activeSurvey.rect.y - surveyPreview.rect.y)} mm vertical
+            </small> : selected && dragPreview && !draggingModule?.edge ? <small className="form-wide">
+              Desplazamiento: {Math.round(dragPreview.x - selected.x)} mm horizontal,
+              {" "}{Math.round(selected.y - dragPreview.y)} mm vertical
+            </small> : null}
+          </div>}
           <div className="layout-mode-grid kitchen-planner-options">
             <label>Ambiente del relevamiento<select value={environmentId || ""} onChange={event => setSurveyEnvironment(event.target.value)}>
               {(form.environments || []).map(environment => <option key={environment.id} value={environment.id}>{environment.name}</option>)}
@@ -4030,6 +4297,10 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
           </div>
           {surveyWarnings.length ? <ul className="editor-notice">{surveyWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul> : null}
           {guideWarnings.length ? <ul className="editor-notice">{guideWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul> : null}
+          {modules.filter(module => module.keepManualWidth && splitKitchenDoorModule({ ...module, keepManualWidth: false }).length > 1)
+            .map(module => <p className="editor-notice" role="status" key={module.id}>
+              {module.name}: el cuerpo se mantiene entero. Revisa el frente antes de fabricar: la hoja supera 600 mm.
+            </p>)}
           {openingWarnings.length ? <ul className="editor-notice">{openingWarnings.map(({ module, label, obstacle }, index) =>
             <li key={index}>{module.name}: {label} puede chocar al abrir con {obstacle}.</li>
           )}</ul> : null}
@@ -4085,7 +4356,7 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
                   </button>
                 ))}
               </div>
-              {selected.type === "bajoMesada" && selected.contentMode === "drawers" && (
+              {selected.type === "bajoMesada" && selected.contentMode === "drawers" && !pulloutAccessory(selected) && (
                 <div className="drawer-preset-grid">
                   {KITCHEN_DRAWER_PRESETS.filter(preset => preset.mode === "drawers").map(preset => {
                     const active = selected.drawerSmall === preset.small && selected.drawerLarge === preset.large;
@@ -4156,7 +4427,16 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
                   </select></label>}
                 {measureNotice && <p className="form-wide" role="status">{measureNotice}</p>}
                 {selected.type === "portaHorno"
-                  ? <ToggleControl checked={selected.shelves > 0} onChange={value => updateSelected("shelves", value ? 1 : 0)}>Estante superior</ToggleControl>
+                  ? <>
+                    <ToggleControl checked={selected.shelves > 0} onChange={value => updateSelected("shelves", value ? 1 : 0)}>Estante superior</ToggleControl>
+                    <label>Puerta superior<select value={selected.ovenUpperOpening} onChange={event => updateSelected("ovenUpperOpening", event.target.value)}>
+                      <option value="lift">Elevable</option><option value="side">Batiente lateral</option>
+                    </select></label>
+                    {selected.ovenUpperOpening === "side" && selected.width <= 603 && <label>Bisagra superior
+                      <select value={selected.ovenUpperSwing} onChange={event => updateSelected("ovenUpperSwing", event.target.value)}>
+                        <option value="left">Izquierda</option><option value="right">Derecha</option>
+                      </select></label>}
+                  </>
                   : <label>Estantes<input type="number" value={selected.shelves} onChange={event => updateSelected("shelves", Number(event.target.value) || 0)} /></label>}
                 {(["alacena", "portaMicroondas", "portaHorno"].includes(selected.type) || isLiftUpper(selected.type)) && !blindCornerFront(selected) &&
                   <label>Fondo<select value={selected.backMount} onChange={event => updateSelected("backMount", event.target.value)}>
@@ -4175,8 +4455,13 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
                   }}><option value="nailed">Clavado</option><option value="inset">Encastrado (con techo entero)</option></select></label>
                 </>}
                 {selected.contentMode === "doors" && !foldingLiftFront(selected.type, selected) ? <label>Puertas<select value={selected.doorCount} onChange={event => updateSelected("doorCount", Number(event.target.value))}><option value={0}>Sin puertas</option><option value={1}>1</option><option value={2}>2</option></select></label> : null}
-                {selected.contentMode === "drawers" ? <label>Cajones chicos<input type="number" min="0" value={selected.drawerSmall} onChange={event => updateSelected("drawerSmall", Number(event.target.value) || 0)} /></label> : null}
-                {selected.contentMode === "drawers" ? <label>Cajones grandes<input type="number" min="0" value={selected.drawerLarge} onChange={event => updateSelected("drawerLarge", Number(event.target.value) || 0)} /></label> : null}
+                {selected.contentMode === "drawers" && !pulloutAccessory(selected) ? <label>Cajones chicos<input type="number" min="0" value={selected.drawerSmall} onChange={event => updateSelected("drawerSmall", Number(event.target.value) || 0)} /></label> : null}
+                {selected.contentMode === "drawers" && !pulloutAccessory(selected) ? <label>Cajones grandes<input type="number" min="0" value={selected.drawerLarge} onChange={event => updateSelected("drawerLarge", Number(event.target.value) || 0)} /></label> : null}
+                {selected.modelId === "base-hob" && <ToggleControl checked={selected.hobCover} onChange={value => updateSelected("hobCover", value)}>Tapa de acceso al anafe</ToggleControl>}
+                {selected.type === "bajoMesada" && selected.contentMode === "drawers" && !pulloutAccessory(selected) && <>
+                  <ToggleControl checked={selected.hiddenCutlery} onChange={value => updateSelected("hiddenCutlery", value)}>Cubiertero oculto</ToggleControl>
+                  {selected.hiddenCutlery && !hiddenCutlerySlot(selected) && <p className="form-wide" role="status">El cubiertero necesita un cajon grande de al menos 230 mm y mas de 300 mm de profundidad.</p>}
+                </>}
                 <label>Tirador
                   <select value={selected.handles} onChange={event => updateSelected("handles", event.target.value)}>
                     <option value="manija">Manija</option>
@@ -4248,6 +4533,151 @@ function KitchenCompositionEditor({ form, save, onBrief, onNext, onLibrary, sele
   );
 }
 
+const COUNTER_FINISHES = { melamina: "#e7e2d8", silestone: "#d6d5cf", granito: "#555652", marmol: "#eeede9", chapa: "#8e989c" };
+
+function KitchenHandleTools({ onApply }) {
+  const [handles, setHandles] = useState("manija");
+  const [profile, setProfile] = useState("");
+  const [finish, setFinish] = useState("");
+  return <form className="kitchen-global-handles form-grid" onSubmit={event => { event.preventDefault(); onApply(handles, profile, finish); }}>
+    <label>Tirador<select value={handles} onChange={event => setHandles(event.target.value)}>
+      <option value="manija">Manija</option><option value="manijon">Manijón</option>
+      <option value="push">Push</option><option value="none">Sin tirador</option>
+    </select></label>
+    {handles === "manijon" && <HandleProfileControl value={profile} onChange={setProfile} />}
+    {["manija", "manijon"].includes(handles) && <HandleFinishControl label="Color del tirador" value={finish} onChange={setFinish} />}
+    <button>Aplicar a todos</button>
+  </form>;
+}
+
+function KitchenCounterFields({ value, modules, island, onChange }) {
+  const bases = modules.filter(module => ["bajoMesada", "isla", "desayunador"].includes(module.type));
+  const sinkRuns = island ? islandSinkRuns(bases) : null;
+  const edges = island ? islandCounterEdges(bases) : null;
+  if (edges?.bodyDepth && value) {
+    const depth = islandCounterDepth(edges, value);
+    value = { ...value, depth, depthMode: value.depthMode ?? (depth !== value.depth ? "auto" : "manual") };
+  }
+  const start = bases.length ? Math.min(...bases.map(module => module.x)) : 0;
+  const defaults = {
+    x: start, width: bases.length ? Math.max(...bases.map(module => module.x + module.width)) - start : 1200,
+    depth: edges?.bodyDepth ? edges.depth : bases.length ? Math.max(...bases.map(module => module.depth)) + 30 : 600,
+    depthMode: "auto",
+    height: bases.length ? bases[0].height + kitchenSupportHeight(bases[0].type) : 820,
+    thickness: 30, finish: "melamina", color: DEFAULT_COLOR, sink: false, sinkX: 200, sinkWidth: 500, sinkDepth: 400,
+    hob: false, hobX: 650, hobWidth: 580, hobDepth: 500
+  };
+  const patch = changes => {
+    const next = { ...defaults, ...value, ...changes };
+    const sink = counterFixtureRect(next, "sink", sinkRuns);
+    if (sink) next.sinkX = sink.x;
+    onChange(next);
+  };
+  return <div className="kitchen-counter-fields">
+    <ToggleControl checked={Boolean(value)} onChange={enabled => onChange(enabled ? defaults : null)}>Mesada de referencia</ToggleControl>
+    {value && <>
+      <label>Material<select value={value.finish} onChange={event => patch({ finish: event.target.value })}>
+        {Object.keys(COUNTER_FINISHES).map(finish => <option key={finish} value={finish}>{finish[0].toUpperCase() + finish.slice(1)}</option>)}
+      </select></label>
+      {value.finish === "melamina" && <KitchenColorControl label="Color de melamina" value={value.color}
+        options={getKitchenEditorColorOptions()} onChange={color => patch({ color })} />}
+      {bases.length > 0 && <button type="button" className="secondary" onClick={() => patch({
+        x: defaults.x, width: defaults.width, depth: defaults.depth, height: defaults.height, depthMode: "auto"
+      })}>Ajustar al conjunto</button>}
+      <details><summary>Medidas de la mesada</summary>
+        {Object.entries({ x: "Inicio", width: "Largo", depth: "Profundidad", height: "Altura desde el piso", thickness: "Espesor" }).map(([key, label]) =>
+          <KitchenPositionInput key={key} label={label} value={value[key] ?? defaults[key]} onChange={amount =>
+            patch({ [key]: amount, ...(key === "depth" ? { depthMode: "manual" } : {}) })} />)}
+      </details>
+      <ToggleControl checked={value.sink} onChange={sink => patch({ sink })}>Bacha</ToggleControl>
+      <ToggleControl checked={value.hob} onChange={hob => patch({ hob })}>Anafe embutido</ToggleControl>
+      {(value.sink || value.hob) && <CounterFixtureMap counter={value} sinkRuns={sinkRuns} onChange={patch} />}
+      {island && value.sink && !counterFixtureRect(value, "sink", sinkRuns) &&
+        <p role="status">La bacha no entra sobre la isla. Ajustá su ancho o el largo de la mesada.</p>}
+      {[["sink", "Bacha"], ["hob", "Anafe"]].filter(([key]) => value[key]).map(([key, name]) =>
+        <details key={key}><summary>Medidas de {name.toLowerCase()}</summary>
+          {[["X", "Desde la izquierda"], ["Z", "Desde el fondo"], ["Width", "Ancho"], ["Depth", "Profundidad"]].map(([field, label]) => {
+            const keyName = key + field;
+            const rect = counterFixtureRect(value, key, sinkRuns);
+            const amount = (field === "X" ? rect?.x : field === "Z" ? rect?.z : undefined) ?? value[keyName] ?? defaults[keyName] ?? 0;
+            return <KitchenPositionInput key={field} label={label} value={amount} onChange={next => patch({ [keyName]: next })} />;
+          })}
+        </details>)}
+      {value.sink && value.hob && <button type="button" className="secondary" onClick={() => patch({
+        sinkX: value.hobX ?? defaults.hobX, hobX: value.sinkX ?? defaults.sinkX
+      })}>Intercambiar bacha y anafe</button>}
+    </>}
+  </div>;
+}
+
+function CounterFixtureMap({ counter, sinkRuns, onChange }) {
+  const plan = useRef(null);
+  const drag = useRef(null);
+  const [preview, setPreview] = useState(null);
+  const current = preview ? { ...counter, ...preview } : counter;
+  const patchFor = (event, start) => {
+    const bounds = plan.current.getBoundingClientRect();
+    const { key, rect } = start;
+    return {
+      [key + "X"]: Math.round(clamp(rect.x + (event.clientX - start.x) * counter.width / bounds.width, 10, counter.width - rect.w - 10)),
+      [key + "Z"]: Math.round(clamp(rect.z + (event.clientY - start.y) * counter.depth / bounds.height, 10, counter.depth - rect.d - 10))
+    };
+  };
+  const sink = counterFixtureRect(current, "sink", sinkRuns), hob = counterFixtureRect(current, "hob");
+  const overlap = sink && hob && sink.x < hob.x + hob.w && hob.x < sink.x + sink.w &&
+    sink.z < hob.z + hob.d && hob.z < sink.z + sink.d;
+  return <><div className="counter-fixture-map" ref={plan} aria-label="Planta de mesada">
+    {[["sink", "Bacha"], ["hob", "Anafe"]].map(([key, text]) => {
+      const rect = counterFixtureRect(current, key, sinkRuns);
+      if (!rect) return null;
+      return <button type="button" className={`counter-fixture counter-fixture-${key}`} key={key} aria-label={text}
+        style={{ left: `${100 * rect.x / counter.width}%`, top: `${100 * rect.z / counter.depth}%`,
+          width: `${100 * rect.w / counter.width}%`, height: `${100 * rect.d / counter.depth}%` }}
+        onPointerDown={event => {
+          if (event.button !== 0) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { key, rect, x: event.clientX, y: event.clientY, id: event.pointerId };
+        }}
+        onPointerMove={event => { if (drag.current?.id === event.pointerId) setPreview(patchFor(event, drag.current)); }}
+        onPointerUp={event => {
+          if (drag.current?.id !== event.pointerId) return;
+          onChange(patchFor(event, drag.current)); drag.current = null; setPreview(null);
+        }}
+        onPointerCancel={() => { drag.current = null; setPreview(null); }}>{text}</button>;
+    })}
+  </div>
+    {overlap && <small role="status">La bacha y el anafe se superponen.</small>}
+  </>;
+}
+
+function KitchenPositionInput({ label, value, onChange }) {
+  return <label>{label} (mm)<input key={value} type="number" min="0" defaultValue={Math.round(value)}
+    onBlur={event => {
+      if (event.target.value === "" || !Number.isFinite(event.target.valueAsNumber)) event.target.value = Math.round(value);
+      else if (event.target.valueAsNumber !== value) {
+        const exact = Math.max(0, Math.round(event.target.valueAsNumber));
+        event.target.value = Math.round(value);
+        onChange(exact);
+      }
+    }}
+    onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} /></label>;
+}
+
+function KitchenPositionDimensions({ rect, wall, scale }) {
+  const x = rect.x / scale, bottom = (rect.y + rect.height) / scale;
+  const right = (rect.x + rect.width) / scale;
+  const w = wall.width / scale, h = wall.height / scale;
+  const y = Math.max(14, Math.min(h - 8, rect.y / scale - 8));
+  const verticalX = Math.max(16, Math.min(w - 16, x + (right - x) / 2));
+  return <svg className="kitchen-position-dimensions" viewBox={`0 0 ${w} ${h}`} width={w} height={h} aria-hidden="true">
+    {[[0, x, rect.x], [right, w, wall.width - rect.x - rect.width]].map(([a, b, label], index) =>
+      <g key={index}><line x1={a} x2={b} y1={y} y2={y} />
+        <text x={Math.max(18, Math.min(w - 18, (a + b) / 2))} y={y - 4} textAnchor="middle">{Math.round(label)}</text></g>)}
+    <line x1={verticalX} x2={verticalX} y1={bottom} y2={h} />
+    <text x={verticalX} y={Math.min(h - 5, (bottom + h) / 2)} textAnchor="middle">{Math.round(wall.height - rect.y - rect.height)}</text>
+  </svg>;
+}
+
 function accommodateKitchenDoorWidths(module) {
   if (blindCornerFront(module)) {
     module.doorCount = 1;
@@ -4304,8 +4734,8 @@ function LedSidesControl({ value, onChange }) {
   </select></label>;
 }
 
-function HandleFinishControl({ value, onChange }) {
-  return <label>Acabado del manijón<select value={value || ""} onChange={event => onChange(event.target.value)}>
+function HandleFinishControl({ value, onChange, label = "Acabado del manijón" }) {
+  return <label>{label}<select value={value || ""} onChange={event => onChange(event.target.value)}>
     <option value="">Sin especificar</option>
     {Object.entries(HANDLE_FINISHES).map(([id, finish]) => <option key={id} value={id}>{finish.label}</option>)}
   </select></label>;
@@ -4452,7 +4882,8 @@ function KitchenModuleBlock({ module, selected, resizable, scale, onSelect, onIn
   const drawerSmall = Math.max(0, Number(module.drawerSmall || 0));
   const drawerLarge = Math.max(0, Number(module.drawerLarge || 0));
   const fitted = module.type === "bajoMesada" && module.wallId !== "island" && module.contentMode === "drawers";
-  const drawers = fitted ? baseDrawerLayout(module).map((front, index) => ({ ...front, key: index })) : [
+  const drawers = fitted ? (pulloutAccessory(module) ? [{ top: 3, height: module.height - 6 }] : baseDrawerLayout(module))
+    .map((front, index) => ({ ...front, key: index })) : [
     ...Array.from({ length: drawerSmall }).map((_, index) => ({ key: `s-${index}`, height: 140 })),
     ...Array.from({ length: drawerLarge }).map((_, index) => ({ key: `l-${index}`, height: 285 }))
   ];
@@ -5019,6 +5450,7 @@ function Production({ form, onSettings, onBrief, onBack, onPlans, onDownloadProj
   async function loadPriceFile(event) {
     const file = event.target.files?.[0];
     if (!file) return;
+    event.target.value = "";
     setPriceStatus("Leyendo lista de precios...");
     try {
       const parsed = await parsePriceXlsx(file);
@@ -5105,8 +5537,8 @@ function Production({ form, onSettings, onBrief, onBack, onPlans, onDownloadProj
             onGenerate={generateClientImagePreview}
           />
 
-          <MaterialTable title="Piezas melamina 18mm" items={materials.pieces} />
-          <MaterialTable title="Fondos 3mm" items={materials.backs} />
+          <MaterialTable title="Piezas melamina 18mm" items={groupOrderPieces(materials.pieces)} />
+          <MaterialTable title="Fondos 3mm" items={groupOrderPieces(materials.backs)} />
           <MaterialTable title="Herrajes" items={materials.hardware} compact />
           <MaterialTable title="Filo / tapacanto" items={materials.edgeBanding} />
 
@@ -6519,13 +6951,18 @@ function KitchenFrontPlanDrawing({ plan, origin, drawing }) {
         ];
         const doorCount = Math.max(0, Number(module.doorCount || 0));
         const shelfCount = Math.max(0, Number(module.shelves || 0));
+        const barClearance = module.type === "desayunador" ? BREAKFAST_GLIDE_HEIGHT * yScale : 0;
         return (
           <g key={module.id || module.name}>
-            {module.type === "bajoMesada" && [...new Set(baseLegPositions(module.width, module.depth).map(leg => leg.x))].map(leg =>
+            {kitchenSupportHeight(module.type) > 0 && [...new Set(baseLegPositions(module.width, module.depth).map(leg => leg.x))].map(leg =>
               <rect key={leg} className="front-plan-outline" x={x + (leg - 10) * xScale} y={y + height}
-                width={20 * xScale} height={BASE_LEG_HEIGHT * yScale} />)}
-            <rect className="front-plan-board-fill" x={x} y={y} width={width} height={height} />
-            <rect className="front-plan-outline" x={x} y={y} width={width} height={height} />
+                width={20 * xScale} height={kitchenSupportHeight(module.type) * yScale} />)}
+            <rect className={module.type === "campana" ? "front-plan-outline" : "front-plan-board-fill"}
+              x={x} y={y} width={width} height={height - barClearance} strokeDasharray={module.type === "campana" ? "3 2" : undefined} />
+            <rect className="front-plan-outline" x={x} y={y} width={width} height={height - barClearance} />
+            {barClearance > 0 && [x, x + width - BOARD_THICKNESS * xScale].map(px =>
+              <rect key={px} className="front-plan-outline" x={px} y={y + height - barClearance}
+                width={BOARD_THICKNESS * xScale} height={barClearance} />)}
             {module.blindCorner ? <>
               <rect className="front-plan-board-fill" x={x + module.blindCorner.fixedX * xScale} y={y} width={module.blindCorner.fixedWidth * xScale} height={height} strokeDasharray="3 2" />
               <rect className="front-plan-outline" x={x + module.blindCorner.doorX * xScale} y={y} width={module.blindCorner.doorWidth * xScale} height={height} />
@@ -6538,9 +6975,10 @@ function KitchenFrontPlanDrawing({ plan, origin, drawing }) {
             ) : doorCount && !drawers.length ? Array.from({ length: doorCount }).map((_, index) => (
               <line key={`door-${index}`} className="front-plan-board" x1={x + (width / doorCount) * index} y1={y} x2={x + (width / doorCount) * index} y2={y + height} />
             )) : null}
+            {module.modelId === "base-hob" && <line className="front-plan-shelf" x1={x} x2={x + width} y1={y + 20 * yScale} y2={y + 20 * yScale} />}
             {module.drawerFronts ? drawers.map((drawer, index) => (
-              <rect key={index} className="front-plan-drawer" x={x + 22.5 * xScale} y={y + drawer.top * yScale}
-                width={Math.max(1, (module.width - 45) * xScale)} height={drawer.height * yScale} />
+              <rect key={index} className="front-plan-drawer" x={x + 3 * xScale} y={y + drawer.top * yScale}
+                width={Math.max(1, (module.width - 6) * xScale)} height={drawer.height * yScale} />
             )) : drawers.length ? drawers.reduce((acc, drawer) => {
               const drawerHeight = Math.max(8, drawer.height * yScale);
               const top = acc.cursor;
@@ -6559,6 +6997,22 @@ function KitchenFrontPlanDrawing({ plan, origin, drawing }) {
             <DimensionLine x1={x} y1={y + height + 20} x2={x + width} y2={y + height + 20} label={`${Math.round(module.width || 0)}`} />
           </g>
         );
+      })}
+      {(plan.surveyZones || []).map(zone => {
+        const { rect } = zone;
+        const x = origin.x + rect.x * xScale, y = origin.y + rect.y * yScale;
+        const bottom = y + rect.height * yScale;
+        const floor = origin.y + drawing.height;
+        const heightFromFloor = wallHeight - rect.y - rect.height;
+        return <g key={zone.id}>
+          <rect x={x} y={y} width={rect.width * xScale} height={rect.height * yScale}
+            fill="#fff" fillOpacity=".75" stroke="#222" strokeDasharray="3 2" />
+          <text className="front-plan-small-label" x={x} y={Math.max(origin.y + 9, y - 3)}>
+            {surveyZoneLabel(zone)} · {Math.round(rect.width)} × {Math.round(rect.height)}
+          </text>
+          {rect.x > 0 && <DimensionLine x1={origin.x} x2={x} y1={bottom} y2={bottom} label={String(Math.round(rect.x))} />}
+          {heightFromFloor > 0 && <DimensionLine x1={x} x2={x} y1={bottom} y2={floor} vertical label={String(Math.round(heightFromFloor))} />}
+        </g>;
       })}
     </g>
   );
@@ -9417,35 +9871,38 @@ function materialColor(name) {
   return "#a47b53";
 }
 
-function MeasuredChecklist({ number, title, text, labels, values, environments, onChange }) {
+function MeasuredChecklist({ title, labels, values, environments, onChange }) {
   return (
-    <section className="card form-section-block">
-      <SectionHead number={number} title={title} text={text} />
-      <div className="measure-grid">
-        {Object.entries(labels).map(([key, label]) => (
-          <article className={values[key]?.active ? "measure-card active" : "measure-card"} key={key}>
-            <label className="check-option" data-guide={key === "tomaCorriente" ? "survey-fields" : undefined}>
-              <input type="checkbox" checked={Boolean(values[key]?.active)} onChange={event => onChange(key, { active: event.target.checked })} />
-              {label}
-            </label>
-            <textarea value={values[key]?.measurements || ""} onChange={event => onChange(key, { measurements: event.target.value })} placeholder="Medidas, altura, distancia desde pared, observaciones..." />
-            {values[key]?.active ? <SurveyPointFields points={values[key].points || []} environments={environments}
-              onChange={points => onChange(key, { points })} /> : null}
-          </article>
-        ))}
+    <details className="card form-section-block brief-fold">
+      <summary>{title}</summary>
+      <div className="survey-folds">
+        {Object.entries(labels).map(([key, label]) => {
+          const entry = values[key];
+          return (
+            <details className="survey-fold" key={key}>
+              <summary data-guide={key === "tomaCorriente" ? "survey-fields" : undefined}>
+                {label}{entry?.active && <small>{entry.points?.length || 0} ubic.</small>}
+              </summary>
+              <div className="survey-fold-fields">
+                <ToggleControl checked={Boolean(entry?.active)} onChange={active => onChange(key, { active })}>Presente en el ambiente</ToggleControl>
+                <SurveyPointFields points={entry?.points || []} environments={environments}
+                  onChange={points => onChange(key, { active: true, points })} />
+                <label>Observaciones<textarea value={entry?.measurements || ""} onChange={event => onChange(key, { measurements: event.target.value })} /></label>
+              </div>
+            </details>
+          );
+        })}
       </div>
-    </section>
+    </details>
   );
 }
 
 function getFurnitureSurveyZones(form, environmentId, wallId, wall) {
-  return ["installations", "obstacles"].flatMap(group =>
-    Object.entries(form[group] || {}).flatMap(([key, value]) => value.active
-      ? (value.points || []).filter(point => point.wallId === wallId && point.environmentId === environmentId)
-        .map(point => ({ ...point, group, label: (group === "installations" ? INSTALLATION_LABELS : OBSTACLE_LABELS)[key], rect: surveyRect(point, wall) }))
-        .filter(point => point.rect)
-      : [])
-  );
+  return wallSurveyPoints(form, environmentId, wallId, wall).map(zone => ({ ...zone, label: surveyZoneLabel(zone) }));
+}
+
+function surveyZoneLabel(zone) {
+  return (zone.group === "installations" ? INSTALLATION_LABELS : OBSTACLE_LABELS)[zone.key] || zone.key;
 }
 
 function FurnitureSurveyPreview({ form, furniture, bottomOffset = 0, onSaveNotches, onMovePiece, onMoveDivider, overlayTarget, mountingForm, placement }) {
@@ -9611,92 +10068,173 @@ function sameResizeHardware(before, after) {
   return signature(before) === signature(after);
 }
 
-function IslandPlacement({ layout, modules, onChange }) {
+function IslandPlacement({ layout, modules, openRequest, onChange }) {
   const drag = useRef(null);
   const svg = useRef(null);
+  const panel = useRef(null);
   const [draft, setDraft] = useState(null);
-  const position = kitchenIslandPlacement({ ...layout, ...draft }, modules);
-  const { width, depth, x, z, span, thickness, right, reference, gap, sideGap, baseDepth, fits } = position;
-  function moveBy(dx, dz) {
-    onChange({
-      islandSideGap: Math.max(0, Math.min(width - span, sideGap + (right ? -dx : dx))),
-      islandFrontGap: Math.max(0, Math.min(depth - thickness - reference, gap + dz))
+  const [selectedId, setSelectedId] = useState("");
+  const [feedback, setFeedback] = useState("");
+  useEffect(() => {
+    if (!openRequest || !panel.current) return;
+    panel.current.open = true;
+    const frame = requestAnimationFrame(() => {
+      const summary = panel.current?.querySelector("summary");
+      summary?.scrollIntoView({ block: "start", inline: "nearest" });
+      summary?.focus({ preventScroll: true });
     });
+    return () => cancelAnimationFrame(frame);
+  }, [openRequest]);
+  const position = kitchenIslandPlacement(layout, modules);
+  const { width, depth, right, reference, baseDepth, reachesSide } = position;
+  const { x, z, width: span, depth: thickness } = islandFloorBounds(layout, modules, position);
+  const gap = z - reference, sideGap = right ? width - span - x : x;
+  const minDepth = baseDepth + thickness, minGap = baseDepth - reference;
+  const maxGap = Math.max(minGap, depth - thickness - reference);
+  const fits = span <= width && minDepth <= depth;
+  const visibleModules = kitchenRenderScope(layout, modules).modules;
+  const selected = visibleModules.find(module => module.id === selectedId);
+  const hasIsland = modules.some(module => module.wallId === "island");
+  const selectedRect = selected && kitchenFloorRect(layout, selected, position);
+  function translateIsland(nextX, nextZ, patch) {
+    const edits = Object.fromEntries(modules.filter(module => module.wallId === "island").map(module => {
+      const rect = kitchenFloorRect(layout, module, position);
+      return [module.id, { floorPosition: { x: rect.x + nextX - x, z: rect.z + nextZ - z } }];
+    }));
+    onChange(patch, edits);
+  }
+  function moveBy(dx, dz) {
+    const nextX = Math.max(0, Math.min(width - span, x + dx));
+    const nextZ = Math.max(0, Math.min(depth - thickness, z + dz));
+    translateIsland(nextX, nextZ, { islandSideGap: right ? width - span - nextX : nextX, islandFrontGap: Math.max(0, nextZ - reference) });
   }
   function dragPatch(event) {
-    const bounds = svg.current.getBoundingClientRect();
-    const nextX = drag.current.x + (event.clientX - drag.current.clientX) * width / bounds.width;
-    const nextZ = drag.current.z + (event.clientY - drag.current.clientY) * depth / bounds.height;
-    return {
-      islandSideGap: Math.max(0, Math.min(width - span, Math.round(right ? width - span - nextX : nextX))),
-      islandFrontGap: Math.max(0, Math.min(depth - thickness - reference, Math.round(nextZ - reference)))
-    };
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(svg.current.getScreenCTM().inverse());
+    const { rect, point: start } = drag.current;
+    return moveKitchenFloorRect(rect, rect.x + point.x - start.x, rect.z + point.y - start.y, position);
   }
-  function numberField(label, field, value, min = 0, max = Infinity) {
-    return <label>{label}<input key={value} type="number" min={min} max={Number.isFinite(max) ? max : undefined} defaultValue={Math.round(value)}
-      onBlur={event => {
-        const next = Math.min(max, Math.max(min, Math.floor(Number(event.target.value) || min)));
-        event.target.value = next;
-        if (next !== value) onChange({ [field]: next });
-      }}
-      onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); } }} /></label>;
+  function applyPosition(event) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    const read = key => values.get(key) === "" ? NaN : Number(values.get(key));
+    const room = read("islandRoomDepth"), front = read("islandFrontGap"), side = read("islandSideGap");
+    if (![room, front, side].every(Number.isFinite) || room <= 0 || front < 0 || side < 0) {
+      setFeedback("Ingresá una profundidad mayor que cero y separaciones válidas en milímetros.");
+      return;
+    }
+    const patch = { islandRoomDepth: room, islandFrontGap: front, islandSideGap: side };
+    if (front + .5 < minGap) {
+      setFeedback(`Desde esa referencia, la separación mínima es de ${Math.ceil(minGap)} mm para no invadir los bajos.`);
+      return;
+    }
+    if (span > width || reference + front + thickness > room + .5) {
+      const required = Math.ceil(Math.max(minDepth, reference + front + thickness));
+      setFeedback(span > width ? "El conjunto supera el ancho de la pared principal."
+        : `Con esa profundidad, la separación frontal posible es de ${Math.ceil(minGap)} a ${Math.floor(room - thickness - reference)} mm. Para la separación solicitada hacen falta al menos ${required} mm de profundidad.`);
+      return;
+    }
+    if (side > width - span + .5) {
+      setFeedback(`La separación lateral máxima es de ${Math.floor(Math.max(0, width - span))} mm.`);
+      return;
+    }
+    translateIsland(right ? width - span - side : side, reference + front, patch);
+    setFeedback("Ubicación aplicada.");
   }
-  return <details className="kitchen-editor-fold island-position-panel" open>
-    <summary>Ubicación de la isla · planta</summary>
-    <div className="form-grid compact-form-grid">
+  function numberField(label, field, value) {
+    return <label>{label}<input key={value} name={field} type="number" min="0" defaultValue={Math.round(value)} /></label>;
+  }
+  return <details ref={panel} className="kitchen-editor-fold island-position-panel" open>
+    <summary>Planta del ambiente · Mover muebles</summary>
+    {hasIsland && <><form className="form-grid compact-form-grid" noValidate onSubmit={applyPosition}>
       <label>Referencia frontal<select value={layout.islandFrom} onChange={event => {
         const islandFrom = event.target.value;
         onChange({ islandFrom, islandFrontGap: Math.max(0, z - (islandFrom === "wall" ? 0 : baseDepth)) });
       }}><option value="bases">Frente de los bajos</option><option value="wall">Pared principal</option></select></label>
-      {numberField("Separación frontal (mm)", "islandFrontGap", gap, 0, Math.max(0, depth - thickness - reference))}
+      {numberField("Separación frontal (mm)", "islandFrontGap", gap)}
       <label>Referencia lateral<select value={layout.islandSide} onChange={event => {
         const islandSide = event.target.value;
         onChange({ islandSide, islandSideGap: islandSide === "right" ? width - span - x : x });
       }}><option value="left">Izquierda</option><option value="right">Derecha</option></select></label>
-      {numberField("Separación lateral (mm)", "islandSideGap", sideGap, 0, Math.max(0, width - span))}
-      {layout.mode === "lineal" && numberField("Profundidad del ambiente (mm)", "roomDepth", depth, 1)}
+      {numberField("Separación lateral (mm)", "islandSideGap", sideGap)}
+      {numberField("Profundidad total del ambiente (mm)", "islandRoomDepth", depth)}
+      <button type="submit" className="form-wide">Aplicar ubicación</button>
+      {feedback && <small className="form-wide" role="status">{feedback}</small>}
+    </form>
+    <div className="island-clearances">
+      <span>Paso frente a los bajos: <strong>{Math.round(z - baseDepth)} mm</strong></span>
+      <span>Espacio lateral: <strong>{Math.round(x)} mm</strong> izq. / <strong>{Math.round(width - span - x)} mm</strong> der.</span>
+      <span>Separación frontal admisible: <strong>{Math.round(minGap)}–{Math.round(maxGap)} mm</strong></span>
     </div>
-    {!fits && <p role="status">La isla no entra en la profundidad o el ancho disponible.</p>}
-    {fits && z < baseDepth && <p role="status">Revisá la separación: la isla queda dentro de la franja de los bajos.</p>}
+    {!fits && <p role="status">{depth < minDepth
+      ? `Hacen falta al menos ${Math.ceil(minDepth)} mm de profundidad para ubicar el conjunto sin superponerlo con los bajos.`
+      : "La isla no entra en el ancho disponible."}</p>}
+    {reachesSide && <p role="status">El conjunto toca muebles de la pared lateral.</p>}
     <div className="island-nudge" role="group" aria-label="Mover isla de a 50 milímetros">
       {[[0, -50, "↑", "Hacia los bajos"], [-50, 0, "←", "A la izquierda"], [50, 0, "→", "A la derecha"], [0, 50, "↓", "Lejos de los bajos"]]
         .map(([dx, dz, symbol, label]) => <button key={label} type="button" className="secondary"
           title={label + " 50 mm"} aria-label={label + " 50 mm"} onClick={() => moveBy(dx, dz)}>{symbol}</button>)}
     </div>
-    <svg ref={svg} viewBox={`0 0 ${width} ${depth}`} aria-label="Planta para ubicar la isla"
-      style={{ display: "block", width: "min(100%, 580px)", aspectRatio: `${width} / ${depth}`, border: "1px solid currentColor" }}>
-      <rect width={width} height={depth} fill="currentColor" opacity=".04" />
-      {modules.filter(module => module.wallId !== "island" && module.zone !== "upper").map(module => {
-        const lateral = module.wallId === "lateral";
-        if (lateral && layout.mode === "lineal") return null;
-        const left = layout.sideWallPosition === "izquierda";
-        return <rect key={module.id} x={lateral ? (left ? 0 : width - module.depth) : module.x}
-          y={lateral ? (left ? depth - module.x - module.width : module.x) : 0}
-          width={lateral ? module.depth : module.width} height={lateral ? module.width : module.depth} fill="currentColor" opacity=".22" />;
+    </>}
+    <svg ref={svg} viewBox={`0 0 ${width} ${depth}`} aria-label="Planta del piso completo"
+      style={{ display: "block", width: "100%", aspectRatio: `${width} / ${depth}`, border: "1px solid currentColor" }}>
+      <rect width={width} height={depth} fill="#dae2df" />
+      <path d={`M0 0 H${width}`} stroke="#364541" strokeWidth="5" vectorEffect="non-scaling-stroke" />
+      {visibleModules.map(module => {
+        const rect = { ...kitchenFloorRect(layout, module, position), ...(draft?.id === module.id ? draft.floorPosition : {}) };
+        const active = selectedId === module.id;
+        return <g key={module.id}>
+          <rect role="button" tabIndex={0} aria-label={module.name} aria-pressed={active} x={rect.x} y={rect.z}
+            width={rect.width} height={rect.depth} fill={active ? "#1a6558" : module.wallId === "island" ? "#4c8276" : "#546a63"}
+            stroke={active ? "#f1cb72" : "#293e37"} strokeWidth={active ? 2.5 : 1} vectorEffect="non-scaling-stroke"
+            style={{ cursor: "grab", touchAction: "none" }}
+            onPointerDown={event => {
+              if (event.button !== 0 || drag.current) return;
+              setSelectedId(module.id);
+              event.currentTarget.setPointerCapture(event.pointerId);
+              const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(svg.current.getScreenCTM().inverse());
+              drag.current = { id: module.id, rect, point, pointerId: event.pointerId };
+            }}
+            onPointerMove={event => {
+              if (drag.current?.pointerId === event.pointerId) setDraft({ id: module.id, floorPosition: dragPatch(event) });
+            }}
+            onPointerUp={event => {
+              if (drag.current?.pointerId !== event.pointerId) return;
+              const floorPosition = dragPatch(event);
+              drag.current = null;
+              setDraft(null);
+              if (floorPosition.x !== rect.x || floorPosition.z !== rect.z || draft) onChange({}, { [module.id]: { floorPosition } });
+            }}
+            onPointerCancel={() => { drag.current = null; setDraft(null); }}
+            onKeyDown={event => {
+              if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelectedId(module.id); }
+            }} />
+          <text x={rect.x + rect.width / 2} y={rect.z + rect.depth / 2} textAnchor="middle" dominantBaseline="middle"
+            fill="white" fontSize={Math.min(rect.width / 14, rect.depth / 4, width / 48)} pointerEvents="none">{module.name}</text>
+        </g>;
       })}
-      <rect x={x} y={z} width={span} height={thickness} fill="#21776a" stroke="#65aa9e" strokeWidth={2} vectorEffect="non-scaling-stroke"
-        style={{ cursor: draft ? "grabbing" : "grab", touchAction: "none" }}
-        onPointerDown={event => {
-          if (event.button !== 0 || drag.current) return;
-          event.currentTarget.setPointerCapture(event.pointerId);
-          drag.current = { x, z, clientX: event.clientX, clientY: event.clientY, pointerId: event.pointerId };
-        }}
-        onPointerMove={event => { if (drag.current?.pointerId === event.pointerId) setDraft(dragPatch(event)); }}
-        onPointerUp={event => {
-          if (drag.current?.pointerId !== event.pointerId) return;
-          const patch = dragPatch(event);
-          drag.current = null;
-          setDraft(null);
-          onChange(patch);
-        }}
-        onPointerCancel={() => { drag.current = null; setDraft(null); }} />
-      <text x={x + span / 2} y={z + thickness / 2} textAnchor="middle" dominantBaseline="middle"
-        fill="white" fontSize={Math.min(width / 28, thickness / 3)} pointerEvents="none">Isla</text>
     </svg>
+    {selected && <div className="form-grid compact-form-grid">
+      <strong className="form-wide">{selected.name}</strong>
+      <KitchenPositionInput label="Mueble desde la izquierda" value={(draft?.floorPosition || selectedRect).x}
+        onChange={value => onChange({}, { [selected.id]: { floorPosition: moveKitchenFloorRect(selectedRect, value, selectedRect.z, position) } })} />
+      <KitchenPositionInput label="Mueble desde la pared principal" value={(draft?.floorPosition || selectedRect).z}
+        onChange={value => onChange({}, { [selected.id]: { floorPosition: moveKitchenFloorRect(selectedRect, selectedRect.x, value, position) } })} />
+      <KitchenPositionInput label="Altura del mueble desde el piso"
+        value={Math.max(0, getKitchenWallSpec(layout, selected.wallId).height - selected.y - selected.height)}
+        onChange={value => {
+          const height = getKitchenWallSpec(layout, selected.wallId).height;
+          onChange({}, { [selected.id]: { y: Math.max(0, height - selected.height - Math.max(kitchenSupportHeight(selected.type), value)) } });
+        }} />
+    </div>}
   </details>;
 }
 
 function RoomModelPreview({ layout, modules = [], placard, placements = [], onPlacementsChange, surveyForm, onApplyFinish, integrated = false, onSelectFurniture }) {
+  const [showDimensions, setShowDimensions] = useState(false);
+  const [showAppliances, setShowAppliances] = useState(true);
+  const [scope, setScope] = useState("all");
+  const visibility = layout ? kitchenRenderScope(layout, modules, scope) : null;
+  const showsWall = wallId => visibility?.visible.includes(wallId || "principal");
   const [open, setOpen] = useState(integrated);
   const [lighting, setLighting] = useState("warm");
   const [showSurvey, setShowSurvey] = useState(true);
@@ -9774,14 +10312,13 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
   const sideWidth = Number(layout?.plannerSideWidth || 2400);
   const height = Number(layout?.plannerHeight || placard?.height || 2400);
   const islandPosition = layout && kitchenIslandPlacement(layout, modules);
-  const floorDepth = islandPosition?.depth || sideWidth;
   if (open && layout) {
-    board(0, -25, 0, width, 25, floorDepth, "#aebbb4");
-    board(0, 0, -28, width, height, 28, "#cdd6d0");
-    if (layout.mode !== "lineal") board(layout.sideWallPosition === "izquierda" ? -28 : width, 0, 0, 28, Number(layout.plannerSideHeight || height), sideWidth, "#d4ddd7");
+    board(0, -25, 0, visibility.floor.width, 25, visibility.floor.depth, "#aebbb4");
+    if (visibility.walls.includes("principal")) board(0, 0, -28, width, height, 28, "#cdd6d0");
+    if (visibility.walls.includes("lateral")) board(layout.sideWallPosition === "izquierda" ? -28 : width, 0, 0, 28, Number(layout.plannerSideHeight || height), sideWidth, "#d4ddd7");
     boxes.forEach(box => { box.architecture = true; });
     const environmentId = layout.surveyEnvironmentId || surveyForm?.environments?.[0]?.id;
-    if (surveyForm && environmentId) for (const wallId of ["principal", ...(layout.mode === "lineal" ? [] : ["lateral"])]) {
+    if (surveyForm && environmentId) for (const wallId of visibility.walls) {
       const wall = getKitchenWallSpec(layout, wallId);
       const records = [
         ...getFurnitureSurveyZones(surveyForm, environmentId, wallId, wall),
@@ -9808,22 +10345,22 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
         for (let i = count; i < boxes.length; i++) boxes[i].architecture = true;
       }
     }
-    for (const module of modules) {
-      if (module.wallId === "island" && !layout.includeIsland) continue;
-      if (module.wallId === "lateral" && layout.mode === "lineal") continue;
+    for (const module of visibility.modules) {
       const t = BOARD_THICKNESS;
       const wall = getKitchenWallSpec(layout, module.wallId);
-      const y = wall.height - module.y - module.height;
+      const y = Math.max(kitchenSupportHeight(module.type), wall.height - module.y - module.height);
       const lateral = module.wallId === "lateral";
       const left = layout.sideWallPosition === "izquierda";
+      const floor = kitchenFloorRect(layout, module, islandPosition);
       const leftExposed = cabinetSideExposed(module, modules, "left", layout);
       const rightExposed = cabinetSideExposed(module, modules, "right", layout);
       const put = (x, bottom, z, w, h, d, color, material, movement, surface = "interiorColor") => {
         const previous = boxes.length;
-        if (lateral) board(left ? z : width - z - d, y + bottom, left ? sideWidth - module.x - x - w : module.x + x, d, h, w, color, material);
-        else board(module.x + x + (module.wallId === "island" ? islandPosition.x - islandPosition.start : 0), y + bottom, z + (module.wallId === "island" ? islandPosition.z : 0), w, h, d, color, material);
+        if (lateral) board(floor.x + (left ? z : module.depth - z - d), y + bottom,
+          floor.z + (left ? module.width - x - w : x), d, h, w, color, material);
+        else board(floor.x + x, y + bottom, floor.z + z, w, h, d, color, material);
         if (movement && boxes.length > previous) boxes.at(-1).motion = {
-          ...movement, hardware: movement.foldLeaf === "upper" ? null : module.handles, profile: module.handleProfile, handleFinish: module.handleFinish, angle: lateral ? (left ? Math.PI / 2 : -Math.PI / 2) : 0, span: w
+          ...movement, hardware: movement.foldLeaf === "upper" || movement.internalDrawer ? null : module.handles, profile: module.handleProfile, handleFinish: module.handleFinish, angle: lateral ? (left ? Math.PI / 2 : -Math.PI / 2) : 0, span: w
         };
         if (boxes.length > previous) {
           const box = boxes.at(-1);
@@ -9831,7 +10368,7 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
           const part = movement ? "frontColor" : surface;
           const sample = melamineSample(chosenFinish, images) || images[previewFinish];
           if (finishMode && (module.id === finishModule || finishModule === "__all__")
-            && (part === finishPart || (finishPart === "body" && part !== "frontColor") || (finishPart === "exteriorColor" && part === "frontColor")) && (chosenFinish || sample?.imageUrl)) {
+            && (finishPart === "all" || part === finishPart || (finishPart === "body" && part !== "frontColor") || (finishPart === "exteriorColor" && part === "frontColor")) && (chosenFinish || sample?.imageUrl)) {
             if (chosenFinish) box.color = materialColor(chosenFinish.raw);
             box.texture = sample?.imageUrl;
             box.finish = sample?.finish;
@@ -9842,10 +10379,52 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
         }
       };
       const inside = materialColor(module.interiorColor);
+      if (module.type === "campana") {
+        if (showAppliances) {
+          const band = Math.min(48, module.height);
+          put(0, 0, 0, module.width, band, module.depth, "#aab4b6");
+          put(module.width * .16, band, 0, module.width * .68, module.height - band, module.depth * .68, "#818d91");
+          put(module.width * .09, -.8, module.depth * .13, module.width * .82, .8, module.depth * .65, "#454f54");
+          for (let i = 0; i < 3; i++) put(module.width * (.77 + i * .055), band * .45, module.depth, 8, 7, 3, "#32393a");
+        }
+        continue;
+      }
+      if (showAppliances && module.modelId === "hood-upper") {
+        const duct = Math.min(150, module.width / 3, module.depth / 2);
+        put((module.width - duct) / 2, t, Math.min(35, module.depth / 4), duct, module.height - 2 * t, duct, "#a1a7a8");
+      }
       const leftMaterial = leftExposed ? module.exteriorColor : module.interiorColor;
       const rightMaterial = rightExposed ? module.exteriorColor : module.interiorColor;
+      if (module.type === "desayunador") {
+        const frame = breakfastGeometry(module, t);
+        const glide = BREAKFAST_GLIDE_HEIGHT;
+        for (const [x, material] of [[0, leftMaterial], [module.width - t, rightMaterial]]) {
+          put(x, glide, 0, t, frame.height, module.depth, materialColor(material), material, null, "exteriorColor");
+          for (const z of [Math.min(35, module.depth / 4), Math.max(0, module.depth - 55)]) {
+            put(x, 0, z, t, glide, Math.min(20, module.depth - z), "#454c49");
+          }
+        }
+        put(t, glide, frame.backZ, frame.span, frame.height, t, materialColor(module.exteriorColor), module.exteriorColor, null, "exteriorColor");
+        for (const rail of frame.rails) put(t, module.height - t, rail.z, frame.span, t, rail.depth, inside, module.interiorColor);
+        continue;
+      }
       put(0, 0, 0, t, module.height, module.depth, materialColor(leftMaterial), leftMaterial, null, leftExposed ? "exteriorColor" : "interiorColor");
       put(module.width - t, 0, 0, t, module.height, module.depth, materialColor(rightMaterial), rightMaterial, null, rightExposed ? "exteriorColor" : "interiorColor");
+      if (module.type === "cubreHeladera") {
+        const span = module.width - 2 * t;
+        put(t, module.height - t, 0, span, t, module.depth, inside, module.interiorColor);
+        for (const bottom of fridgeRailLevels(module.height)) put(t, bottom, 0, span, 80, t, inside, module.interiorColor);
+        for (const x of [0, module.width - t]) for (const z of [35, module.depth - 55]) put(x, -20, z, t, 20, 20, "#36403d");
+        if (showAppliances) {
+          const h = module.height - t - 30, front = module.depth - 10;
+          put(t + 10, -20, 28, span - 20, h + 20, front - 28, "#9ba8ad");
+          for (const [bottom, doorHeight] of [[-13, h * .32], [h * .32 - 7, h * .68 - 6]]) {
+            put(t + 12, bottom, front, span - 24, doorHeight, 18, "#cad0d1");
+            put(t + 32, bottom + doorHeight * .45, front + 18, 10, Math.min(165, doorHeight / 3), 13, "#4d575c");
+          }
+        }
+        continue;
+      }
       if (module.type === "alacena") for (const x of [0, module.width - t]) {
         put(x, -.8, 0, t, .8, module.depth, materialColor(module.exteriorColor), module.exteriorColor, null, "exteriorColor");
       }
@@ -9855,9 +10434,20 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
         materialColor(floorMaterial), floorMaterial, null, coloredFloor ? "exteriorColor" : "interiorColor");
       const regularBase = module.type === "bajoMesada" && module.wallId !== "island" && !blindCornerFront(module);
       if ((regularBase || module.type === "isla") && module.topConstruction !== "full") {
-        put(t, module.height - 80, 0, module.width - 2 * t, 80, t, inside, module.interiorColor);
+        put(t, module.height - 80 - (module.modelId === "base-hob" ? 20 + t : 0), 0, module.width - 2 * t, 80, t, inside, module.interiorColor);
         put(t, module.height - t, module.depth - 80, module.width - 2 * t, t, 80, inside, module.interiorColor);
       } else put(t, module.height - t, 0, module.width - 2 * t, t, module.depth, inside, module.interiorColor);
+      if (module.modelId === "base-hob") {
+        put(t, module.height - 20 - t, 0, module.width - 2 * t, t, module.depth, inside, module.interiorColor);
+        if (module.hobCover) put(t, module.height - 20, module.depth, module.width - 2 * t, 20, t, materialColor(module.frontColor), module.frontColor);
+      }
+      if (showAppliances && module.type === "portaMicroondas") {
+        const span = module.width - 2 * t - 20;
+        const h = Math.min(285, module.height - 2 * t - 8);
+        put(t + 10, t + 2, 25, span, h, module.depth - 25, "#8e989c");
+        put(t + 16, t + 11, module.depth, span * .74, h - 18, 5, "#252b2d");
+        put(t + 23 + span * .76, t + h * .7, module.depth, span * .17, 16, 5, "#557560");
+      }
       const upperCase = coloredFloor && !blindCornerFront(module);
       const oven = module.type === "portaHorno";
       if (regularBase || upperCase || oven) {
@@ -9919,6 +10509,8 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
         }
         for (const leg of baseLegPositions(module.width, module.depth))
           put(leg.x - 10, -BASE_LEG_HEIGHT, leg.z - 10, 20, BASE_LEG_HEIGHT, 20, "#484a48");
+        const plinth = module.exteriorColor || module.frontColor;
+        put(0, -BASE_LEG_HEIGHT, module.depth - 45, module.width, BASE_LEG_HEIGHT, t, materialColor(plinth), plinth, null, "exteriorColor");
         continue;
       }
       if (divider) {
@@ -9928,16 +10520,26 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
         if (center !== null) for (const x of [(module.width - t) / 2 - 2, (module.width + t) / 2])
           drawLed(put, x, t, rear + center - 6, 2, module.height - 2 * t, 12);
       }
+      if (module.type !== "isla" && kitchenSupportHeight(module.type)) for (const leg of baseLegPositions(module.width, module.depth)) {
+        put(leg.x - 10, -BASE_LEG_HEIGHT, leg.z - 10, 20, BASE_LEG_HEIGHT, 20, "#484a48");
+      }
       if (oven) {
         const rear = module.backMount === "inset" ? 19 : 0;
         const inner = module.width - 2 * t;
         for (const top of [OVEN_LOWER_TOP, OVEN_UPPER_TOP]) if (top < module.height)
           put(t, top - t, rear, inner, t, module.depth - rear, inside, module.interiorColor);
         const finish = materialColor(module.frontColor);
-        const fronts = (count, bottom, height, lift) => {
+        if (showAppliances && module.height >= OVEN_UPPER_TOP) {
+          const ovenHeight = OVEN_UPPER_TOP - OVEN_LOWER_TOP - t - 6;
+          put(t + 3, OVEN_LOWER_TOP + 3, 20, inner - 6, ovenHeight, module.depth - 20, "#333c41");
+          put(t + 12, OVEN_LOWER_TOP + 30, module.depth, inner - 24, ovenHeight - 100, 8, "#171e22");
+          put(t + 16, OVEN_UPPER_TOP - 115, module.depth + 8, inner - 32, 14, 18, "#a4aeb0");
+          put(t + 20, OVEN_UPPER_TOP - 83, module.depth, inner - 40, 45, 6, "#929c9e");
+        }
+        const fronts = (count, bottom, height, lift, swing = module.doorSwing) => {
           const span = module.width / count;
           for (let i = 0; i < count; i++) put(i * span + 1.5, bottom + 3, module.depth, span - 3, height - 6, t, finish, module.frontColor,
-            { kind: "door", lift, direction: 1, hinge: count === 1 ? (module.doorSwing === "right" ? 1 : -1) : i === 0 ? -1 : 1 });
+            { kind: "door", lift, direction: 1, hinge: count === 1 ? (swing === "right" ? 1 : -1) : i === 0 ? -1 : 1 });
         };
         if (module.contentMode === "drawers") {
           const draws = [...Array(Math.max(0, Math.min(20, Math.floor(module.drawerSmall || 0)))).fill(140),
@@ -9954,17 +10556,15 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
         }
         const upperHeight = module.height - OVEN_UPPER_TOP;
         if (upperHeight >= 100) {
-          fronts(module.width > 603 ? 2 : 1, OVEN_UPPER_TOP, upperHeight, true);
+          fronts(module.width > 603 ? 2 : 1, OVEN_UPPER_TOP, upperHeight, module.ovenUpperOpening !== "side", module.ovenUpperSwing);
           if (module.shelves > 0) put(t, OVEN_UPPER_TOP + upperHeight / 2 - t, rear, inner, t, module.depth - rear - 10, inside, module.interiorColor);
         }
         continue;
       }
-      if (module.type === "bajoMesada") for (const leg of baseLegPositions(module.width, module.depth)) {
-        put(leg.x - 10, -BASE_LEG_HEIGHT, leg.z - 10, 20, BASE_LEG_HEIGHT, 20, "#484a48");
-      }
       if (regularBase) {
         const plinthMaterial = module.exteriorColor || module.frontColor;
         const plinthColor = materialColor(plinthMaterial);
+        if (module.floorPosition) put(0, -BASE_LEG_HEIGHT, module.depth - 45, module.width, BASE_LEG_HEIGHT, t, plinthColor, plinthMaterial);
         for (const [exposed, x] of [[leftExposed, 0], [rightExposed, module.width - t]]) if (exposed) {
           put(x, -BASE_LEG_HEIGHT, 0, t, BASE_LEG_HEIGHT, module.depth - 45, plinthColor, plinthMaterial, null, "exteriorColor");
         }
@@ -9980,7 +10580,14 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
         continue;
       }
       for (const [face, z] of faces) {
+        const accessory = regularBase && pulloutAccessory(face);
+        if (accessory) {
+          put(3, 3, z, module.width - 6, module.height - 6, t, materialColor(face.frontColor), face.frontColor,
+            { kind: "drawer", direction: 1, travel: module.depth * .68, boxHeight: 100, boxSpan: module.width - 2 * t - 8, accessory, showBin: true });
+          continue;
+        }
         const fitted = regularBase && face.contentMode === "drawers" ? baseDrawerLayout(face, module.height) : null;
+        const cutlery = fitted && hiddenCutlerySlot(face, fitted, module.height);
         const drawers = fitted ?? [...Array(Math.max(0, Math.min(20, Math.floor(face.drawerSmall || 0)))).fill(140), ...Array(Math.max(0, Math.min(20, Math.floor(face.drawerLarge || 0)))).fill(285)];
         const doors = face.contentMode === "doors" ? Math.max(0, Math.floor(face.doorCount || 0)) : 0;
         if (drawers.length && face.contentMode === "drawers") {
@@ -9990,9 +10597,14 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
             const motion = { kind: "drawer", direction: z < 0 ? -1 : 1, travel,
               groupOpening: drawers.length === 1 ? 1 : .45 + .55 * index / (drawers.length - 1) };
             if (fitted) {
-              const inset = t + 4;
-              put(inset, module.height - h.top - h.height, z, module.width - inset * 2, h.height, t,
-                materialColor(face.frontColor), face.frontColor, motion);
+              const drawerMotion = { ...motion, boxSpan: module.width - 2 * t - 8 };
+              put(3, module.height - h.top - h.height, z, module.width - 6, h.height, t,
+                materialColor(face.frontColor), face.frontColor, index === cutlery?.index ? { ...drawerMotion, boxHeight: 100 } : drawerMotion);
+              if (index === cutlery?.index) {
+                const insideInset = t + 31;
+                put(insideInset, cutlery.upperBottom, z - 35, module.width - 2 * insideInset, 100, t,
+                  inside, module.interiorColor, { ...motion, boxHeight: 100, internalDrawer: true, groupOpening: 0 });
+              }
               continue;
             }
             const slotHeight = Math.min(h, top); top -= slotHeight;
@@ -10010,7 +10622,8 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
             }
           } else {
             const span = module.width / doors;
-            for (let i = 0; i < doors; i++) put(i * span + 2, 2, z, span - 4, module.height - 4, t, materialColor(face.frontColor), face.frontColor, { kind: "door", lift: isLiftUpper(module.type) || (module.type === "alacena" && face.doorOpening === "lift"), direction: z < 0 ? -1 : 1, hinge: doors === 1 ? (face.doorSwing === "right" ? 1 : -1) * (z < 0 ? -1 : 1) : i === 0 ? -1 : 1 });
+            const doorHeight = module.height - 4 - (module.modelId === "base-hob" ? 20 : 0);
+            for (let i = 0; i < doors; i++) put(i * span + 2, 2, z, span - 4, doorHeight, t, materialColor(face.frontColor), face.frontColor, { kind: "door", lift: isLiftUpper(module.type) || (module.type === "alacena" && face.doorOpening === "lift"), direction: z < 0 ? -1 : 1, hinge: doors === 1 ? (face.doorSwing === "right" ? 1 : -1) * (z < 0 ? -1 : 1) : i === 0 ? -1 : 1 });
           }
         }
         if (face === module && ["open", "doors"].includes(face.contentMode)) {
@@ -10030,10 +10643,51 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
         put(t + 4, row.bottom + 2, module.depth - 55, module.width - 2 * t - 8, row.height - 4, t, inside, module.interiorColor);
       }
     }
-    for (const run of kitchenPlinths(modules)) {
+    for (const [wallId, savedCounter] of Object.entries(layout.counters || {})) {
+      if (!savedCounter || !showsWall(wallId) || (wallId === "lateral" && layout.mode === "lineal") ||
+        (wallId === "island" && !modules.some(module => module.wallId === "island"))) continue;
+      const edges = wallId === "island" ? islandCounterEdges(modules.filter(module => module.wallId === "island")) : null;
+      const counter = edges ? { ...savedCounter, depth: islandCounterDepth(edges, savedCounter) } : savedCounter;
+      const anchor = wallId === "island" ? modules.filter(module => module.wallId === "island" && module.type === "isla")
+        .sort((a, b) => a.x - b.x)[0] : null;
+      const counterAnchor = anchor && kitchenFloorRect(layout, anchor, islandPosition);
+      const putCounter = (x, y, z, w, h, d, color, material) => {
+        x += counter.x;
+        if (wallId === "island") board(x + (counterAnchor ? counterAnchor.x - anchor.x : islandPosition.x - islandPosition.start), y,
+          z + (counterAnchor?.z ?? islandPosition.z) + islandCounterOffset(edges, counter.depth), w, h, d, color, material);
+        else if (wallId !== "lateral") board(x, y, z, w, h, d, color, material);
+        else if (layout.sideWallPosition === "izquierda") board(z, y, sideWidth - x - w, d, h, w, color, material);
+        else board(width - z - d, y, x, d, h, w, color, material);
+      };
+      const { width: span, depth, height: y, thickness: t } = counter;
+      const material = counter.finish === "melamina" ? counter.color : undefined;
+      const color = material ? materialColor(material) : COUNTER_FINISHES[counter.finish] || COUNTER_FINISHES.melamina;
+      const sink = counterFixtureRect(counter, "sink", wallId === "island"
+        ? islandSinkRuns(modules.filter(module => module.wallId === "island")) : null);
+      if (sink) {
+        const { w: sinkW, d: sinkD, x: sx, z: sz } = sink;
+        for (const [x, z, w, d] of [[0, 0, sx, depth], [sx + sinkW, 0, span - sx - sinkW, depth],
+          [sx, 0, sinkW, sz], [sx, sz + sinkD, sinkW, depth - sz - sinkD]]) putCounter(x, y, z, w, t, d, color, material);
+        const steel = "#9ba6a9";
+        putCounter(sx, y - 140, sz, sinkW, 4, sinkD, steel);
+        for (const [x, z, w, d] of [[sx, sz, 4, sinkD], [sx + sinkW - 4, sz, 4, sinkD],
+          [sx, sz, sinkW, 4], [sx, sz + sinkD - 4, sinkW, 4]]) putCounter(x, y - 140, z, w, t + 140, d, steel);
+      } else putCounter(0, y, 0, span, t, depth, color, material);
+      const hob = counterFixtureRect(counter, "hob");
+      if (showAppliances && hob) {
+        const { w: hw, d: hd, x: hx, z: hz } = hob;
+        putCounter(hx, y + t, hz, hw, 5, hd, "#242829");
+        for (const dx of [.27, .71]) for (const dz of [.28, .70]) {
+          const size = Math.min(hw, hd) * .23;
+          putCounter(hx + hw * dx - size / 2, y + t + 5, hz + hd * dz - size / 2, size, 4, size, "#52595a");
+        }
+      }
+    }
+    for (const run of kitchenPlinths(modules.filter(module => !module.floorPosition))) {
+      if (!showsWall(run.wallId)) continue;
       if (run.wallId === "lateral" && layout.mode === "lineal") continue;
       const h = getKitchenWallSpec(layout, run.wallId).height;
-      const y = h - run.bottom - BASE_LEG_HEIGHT;
+      const y = Math.max(0, h - run.bottom - BASE_LEG_HEIGHT);
       const z = Math.max(0, run.depth - 45);
       const color = materialColor(run.color);
       if (run.wallId === "principal") board(run.x, y, z, run.length, BASE_LEG_HEIGHT, BOARD_THICKNESS, color, run.color);
@@ -10168,6 +10822,7 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
           {modules.map(module => <option key={module.id} value={module.id}>{module.name}</option>)}
         </select></label>
         <label>Superficie<select value={finishPart} onChange={event => setFinishPart(event.target.value)}>
+          <option value="all">Mueble completo</option>
           <option value="body">Cuerpo sin frentes</option>
           <option value="frontColor">Frentes</option><option value="exteriorColor">Exterior</option><option value="interiorColor">Interior</option>
         </select></label>
@@ -10208,14 +10863,25 @@ function RoomModelPreview({ layout, modules = [], placard, placements = [], onPl
         <button type="button" className="secondary" onClick={() => { setPreviewFinish(""); setRotateGrain(false); }}>Cancelar prueba</button>
         </>}
       </div>}
-      <label>Iluminación<select value={lighting} onChange={event => setLighting(event.target.value)}>
+      <label>Iluminación del mueble<select value={lighting} onChange={event => setLighting(event.target.value)}>
         <option value="warm">Cálida</option><option value="cold">Fría</option><option value="off">Apagada</option>
       </select></label>
+      {layout && <ToggleControl checked={showDimensions} onChange={setShowDimensions}>Medidas</ToggleControl>}
+      {layout && <label>Ver en 3D<select value={visibility.scope} onChange={event => { setScope(event.target.value); setPhotoId(""); }}>
+        <option value="all">Cocina completa</option>
+        <option value="principal">Solo pared principal</option>
+        {visibility.groups.includes("lateral") && <option value="lateral">Solo pared lateral</option>}
+        {visibility.groups.includes("island") && <option value="island">Solo isla y desayunador</option>}
+      </select></label>}
+      {layout && <ToggleControl checked={showAppliances} onChange={setShowAppliances}>Electrodomésticos</ToggleControl>}
       <React.Suspense fallback={<p>Cargando 3D…</p>}>
-        <RoomScene key={selectedPhoto?.id || "free"} boxes={boxes} lights={lights} lighting={lighting} photoId={selectedPhoto?.id} photoAlignment={selectedPhoto?.alignment}
+        <RoomScene key={`${selectedPhoto?.id || "free"}:${visibility?.scope || "all"}`} boxes={boxes} lights={lights} lighting={lighting} photoId={selectedPhoto?.id} photoAlignment={selectedPhoto?.alignment}
           finishMode={finishMode} onSelectModule={id => { setFinishModule(id); onSelectFurniture?.(id); }}
           onGeneratePhoto={surveyForm ? references => generateAiClientRender(surveyForm, surveyForm.projectNumber || "0", references) : undefined}
           photoUrl={selectedPhoto && photo?.id === photoId ? photo.url : null} photoWall={selectedPhoto?.wallId}
+          dimensions={showDimensions ? (visibility?.modules || []).map(module => ({
+            id: module.id, label: `${module.width} × ${module.height} × ${module.depth} mm`
+          })) : []}
           leftWall={layout?.sideWallPosition === "izquierda"} />
       </React.Suspense>
     </> : null}

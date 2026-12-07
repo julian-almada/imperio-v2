@@ -1,0 +1,2 @@
+Imperio V2 - 2026-12-07 - revision 2
+Planos por mueble, lista de corte agrupada, importador mayorista y recuperacion de distribucion.

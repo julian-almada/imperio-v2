@@ -7,13 +7,16 @@ import { photoAlignmentKey, readPhotoAlignment } from "./engine/surveyPhotos.js"
 import { DOOR_PROFILE_ALLOWANCE, HANDLE_FINISHES } from "./engine/doorHandle.js";
 
 const NO_LIGHTS = [];
-export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off", photoId, photoUrl, photoWall, photoAlignment, leftWall, onGeneratePhoto, finishMode, onSelectModule, selectedPanelId, onMovePanel }) {
+const NO_DIMENSIONS = [];
+export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off", dimensions = NO_DIMENSIONS, photoId, photoUrl, photoWall, photoAlignment, leftWall, onGeneratePhoto, finishMode, onSelectModule, selectedPanelId, onMovePanel }) {
   const viewport = useRef(null);
+  const dimensionLabels = useRef(new Map());
   const controlsRef = useRef(null);
   const [failed, setFailed] = useState(false);
   const [frontsOpen, setFrontsOpen] = useState(false);
   const [quality, setQuality] = useState(false);
   const [touchOrbit, setTouchOrbit] = useState(false);
+  const [panMode, setPanMode] = useState(false);
   const touchOrbitRef = useRef(false);
   touchOrbitRef.current = touchOrbit;
   const openRef = useRef(false);
@@ -148,7 +151,7 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
           const depth = bar ? 20 : 4;
           const toward = box.motion.direction || 1;
           const handle = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth),
-            new THREE.MeshStandardMaterial({ color: "#565d5f", metalness: .65, roughness: .38 }));
+            new THREE.MeshStandardMaterial({ color: HANDLE_FINISHES[box.motion.handleFinish]?.color || "#565d5f", metalness: .65, roughness: .38 }));
           const x = door && !box.motion.lift ? -(hinge || -1) * Math.max(0, span / 2 - (verticalHandle ? 35 : short / 2 + 24)) : 0;
           handle.position.addScaledVector(axis, x).addScaledVector(outward, toward * ((Math.abs(axis.z) > .5 ? box.w : box.d) + depth) / 2);
           if (box.motion.lift) handle.position.y = -box.h / 2 + 32;
@@ -157,15 +160,25 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
           mesh.add(handle);
         }
         if (box.motion.kind === "drawer") {
-          const depth = box.motion.travel, side = 12, height = Math.max(10, box.h * .68);
-          for (const [x, y, z, w, h, d] of [
+          const span = box.motion.boxSpan ?? box.motion.span;
+          const depth = box.motion.travel, side = 12, height = box.motion.boxHeight ?? Math.max(10, box.h * .68);
+          const tray = [
             [-span / 2 + side, -box.h / 2 + height / 2, depth / 2, side, height, depth],
             [span / 2 - side, -box.h / 2 + height / 2, depth / 2, side, height, depth],
             [0, -box.h / 2 + height / 2, depth - side, span - side * 3, height, side],
             [0, -box.h / 2 + side / 2, depth / 2, span - side * 3, side, depth]
-          ]) {
+          ];
+          const fixtures = tray.map(p => [...p, "#eee9df"]);
+          if (box.motion.accessory === "spice") fixtures.push(...tray.map(([x, y, z, w, h, d]) =>
+            [x, y + box.h * .55, z, w, h, d, "#eee9df"]));
+          if (box.motion.accessory === "bin" && box.motion.showBin) {
+            const bin = Math.max(30, Math.min(span - 60, depth - 40));
+            fixtures.push([0, -box.h / 2 + 160, depth / 2, bin, 300, bin, "#58625d"]);
+            fixtures.push([0, -box.h / 2 + 315, depth / 2, bin + 8, 12, bin + 8, "#38433d"]);
+          }
+          for (const [x, y, z, w, h, d, color] of fixtures) {
             if (w <= 0) continue;
-            const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: "#eee9df" }));
+            const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color }));
             part.position.copy(mesh.position).addScaledVector(axis, x).addScaledVector(outward, -z * box.motion.direction);
             part.position.y += y;
             part.rotation.y = angle;
@@ -184,12 +197,12 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
       }
     }
     const lit = lighting !== "off";
-    scene.add(group, new THREE.HemisphereLight("#ffffff", "#9a8d80", lit ? .75 : 1.35));
+    scene.add(group, new THREE.HemisphereLight("#ffffff", "#ffffff", 1.05));
     const tone = lighting === "cold" ? "#d6e9ff" : "#ffd4a4";
-    const key = new THREE.DirectionalLight(lit && !lights.length ? tone : "#fff5e9", lit && lights.length ? .75 : 2.15);
+    const key = new THREE.DirectionalLight("#ffffff", 1.65);
     key.position.set(3000, 5000, 4000);
     scene.add(key);
-    const fill = new THREE.DirectionalLight("#e7f0ff", .55);
+    const fill = new THREE.DirectionalLight("#ffffff", .55);
     fill.position.set(-2400, 1800, 1500);
     scene.add(fill);
     if (lit) for (const light of lights.slice(0, 32)) {
@@ -220,7 +233,37 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
     const camera = new THREE.PerspectiveCamera(42, 1, 1, distance * 30);
     const orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enabled = !photoUrl;
-    const render = () => renderer.render(scene, camera);
+    orbit.minDistance = Math.max(20, distance * .02);
+    orbit.maxDistance = distance * 24;
+    const setPan = enabled => {
+      orbit.mouseButtons.LEFT = enabled ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
+      orbit.touches.ONE = enabled ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE;
+    };
+    setPan(panMode);
+    const anchors = dimensions.flatMap(({ id }) => {
+      const parts = boxes.filter(box => box.moduleId === id);
+      if (!parts.length) return [];
+      const bounds = new THREE.Box3();
+      for (const box of parts) {
+        bounds.expandByPoint(new THREE.Vector3(box.x, box.y, box.z));
+        bounds.expandByPoint(new THREE.Vector3(box.x + box.w, box.y + box.h, box.z + box.d));
+      }
+      const anchor = bounds.getCenter(new THREE.Vector3());
+      anchor.y = bounds.max.y + 35;
+      return [[id, anchor]];
+    });
+    const projected = new THREE.Vector3();
+    const render = () => {
+      renderer.render(scene, camera);
+      for (const [id, anchor] of anchors) {
+        const label = dimensionLabels.current.get(id);
+        if (!label) continue;
+        projected.copy(anchor).project(camera);
+        label.hidden = Math.abs(projected.x) > 1 || Math.abs(projected.y) > 1 || Math.abs(projected.z) > 1;
+        label.style.left = `${(projected.x + 1) * 50}%`;
+        label.style.top = `${(1 - projected.y) * 50}%`;
+      }
+    };
     let transform;
     let axisDrag = false;
     function selectPanel(id) {
@@ -251,7 +294,7 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
       const aspect = host.clientWidth / Math.max(1, host.clientHeight);
       const d = distance * 1.55 / Math.min(1, aspect);
       const hasSideWall = boxes.some(box => box.architecture && box.w < box.d && box.h > box.w);
-      const directions = { front: [0, 0, 1], top: [0, 1, .001], side: [1, 0, 0], perspective: [hasSideWall && !leftWall ? -1 : 1, .72, 1.35],
+      const directions = { front: [0, 0, 1], top: [0, 1, .001], side: [1, 0, 0], left: [-1, 0, 0], back: [0, 0, -1], perspective: [hasSideWall && !leftWall ? -1 : 1, .72, 1.35],
         photo: photoWall === "lateral" ? [leftWall ? 1 : -1, 0, 0] : [0, 0, 1] };
       const direction = new THREE.Vector3(...directions[mode]).normalize();
       if (mode === "photo") {
@@ -376,7 +419,14 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
         render();
       }
     }
-    controlsRef.current = { view, render, animate, captureRender, selectPanel, updateTouchMode, canvas: renderer.domElement };
+    const zoom = factor => {
+      const offset = camera.position.clone().sub(orbit.target);
+      offset.setLength(THREE.MathUtils.clamp(offset.length() * factor, orbit.minDistance, orbit.maxDistance));
+      camera.position.copy(orbit.target).add(offset);
+      orbit.update();
+      render();
+    };
+    controlsRef.current = { view, zoom, setPan, render, animate, captureRender, selectPanel, updateTouchMode, canvas: renderer.domElement };
     const resize = new ResizeObserver(() => {
       const width = Math.max(1, host.clientWidth);
       const height = Math.max(1, host.clientHeight);
@@ -415,7 +465,7 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
       renderer.dispose();
       renderer.domElement.remove();
     };
-  }, [boxes, lights, lighting, photoUrl, photoWall, leftWall, quality, editable]);
+  }, [boxes, lights, lighting, photoUrl, photoWall, leftWall, quality, editable, dimensions]);
 
   useEffect(() => {
     controlsRef.current?.selectPanel(selectedPanelId);
@@ -527,7 +577,14 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
       <button type="button" className="secondary compact-toggle" aria-pressed={quality}
         onClick={() => setQuality(value => !value)}>Alta calidad</button>
       <button type="button" className="secondary" disabled={failed} onClick={downloadComposition}>Descargar imagen</button>
-      {[["front", "Frente"], ["top", "Planta"], ...(editable ? [["side", "Lateral"]] : []), ["perspective", "Perspectiva"]].map(([mode, label]) =>
+      <button type="button" className="secondary compact-toggle" aria-pressed={panMode} disabled={failed} onClick={() => {
+        controlsRef.current?.setPan(!panMode);
+        if (!panMode) setTouchOrbit(true);
+        setPanMode(!panMode);
+      }}>Desplazar</button>
+      <button type="button" className="secondary" aria-label="Acercar 3D" title="Acercar" disabled={failed} onClick={() => controlsRef.current?.zoom(.8)}>+</button>
+      <button type="button" className="secondary" aria-label="Alejar 3D" title="Alejar" disabled={failed} onClick={() => controlsRef.current?.zoom(1.25)}>−</button>
+      {[["front", "Frente"], ["top", "Planta"], ["left", "Izquierda"], ["side", "Derecha"], ["back", "Atrás"], ["perspective", "Perspectiva"]].map(([mode, label]) =>
           <button key={mode} type="button" className="secondary" disabled={failed} onClick={() => controlsRef.current?.view(mode)}>{label}</button>
       )}
       {boxes.some(box => box.motion) && <button type="button" className="secondary room-front-toggle" aria-pressed={frontsOpen} disabled={failed} onClick={() => {
@@ -541,7 +598,10 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
     {failed ? <p role="status">Este navegador no pudo iniciar WebGL.</p> : null}
     <div ref={viewport} className={photoUrl ? "room-scene-viewport room-scene-photo" : "room-scene-viewport"}
       style={photoUrl ? { backgroundImage: `url("${photoUrl}")`, "--photo-x": `${alignment.x}%`, "--photo-y": `${alignment.y}%`, "--photo-scale": alignment.scale / 100 } : undefined}
-      aria-label="Vista 3D del ambiente" hidden={failed} />
+      aria-label="Vista 3D del ambiente" hidden={failed}>
+      {dimensions.map(({ id, label }) => <span className="room-dimension-label" key={id}
+        ref={element => { if (element) dimensionLabels.current.set(id, element); else dimensionLabels.current.delete(id); }}>{label}</span>)}
+    </div>
     {photoRender ? <img className="room-photo-render" src={photoRender} alt="Render realista del ambiente" /> : null}
   </>;
 }

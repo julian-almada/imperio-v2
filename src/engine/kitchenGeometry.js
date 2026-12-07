@@ -1,3 +1,5 @@
+import { kitchenSupportHeight } from "./baseCabinet.js";
+
 const MAGNET = 24;
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 const near = (a, b, c, d) => a <= d + MAGNET && b >= c - MAGNET;
@@ -11,7 +13,7 @@ function snap(value, candidates, min, max) {
 export function snapKitchenModulePosition(position, module, siblings, wall) {
   const { width, height } = module;
   const maxX = Math.max(0, wall.width - width);
-  const maxY = Math.max(0, wall.height - height);
+  const maxY = Math.max(0, wall.height - height - kitchenSupportHeight(module.type));
   const xs = [0, maxX];
   const ys = [0, maxY];
   for (const neighbor of siblings) {
@@ -27,7 +29,7 @@ export function resizeKitchenModule(module, edge, delta, siblings, wall) {
   const horizontal = edge === "left" || edge === "right";
   const start = horizontal ? module.x : module.y;
   const size = horizontal ? module.width : module.height;
-  const limit = horizontal ? wall.width : wall.height;
+  const limit = horizontal ? wall.width : wall.height - kitchenSupportHeight(module.type);
   const leading = edge === "left" || edge === "top";
   const fixed = leading ? start + size : start;
   const moving = leading ? start : start + size;

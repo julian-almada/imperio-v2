@@ -59,7 +59,7 @@ function groupByColor(items) {
   const map = new Map();
   items.forEach(item => {
     const material = item.color || "Sin color";
-    const color = item.thickness ? `${material} · ${item.thickness} mm` : material;
+    const color = item.thickness && Number(item.thickness) !== 18 ? `${material} · ${item.thickness} mm` : material;
     if (!map.has(color)) map.set(color, []);
     map.get(color).push(item);
   });

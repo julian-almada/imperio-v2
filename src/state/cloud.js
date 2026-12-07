@@ -1,9 +1,12 @@
 import { createClient } from "@supabase/supabase-js";
+import { authStorage } from "./authStorage.js";
 
 const url = import.meta.env.VITE_SUPABASE_URL;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
-export const cloud = url && key ? createClient(url, key) : null;
+export const cloud = url && key ? createClient(url, key, {
+  auth: { storage: authStorage(localStorage, sessionStorage, new URLSearchParams(location.hash.slice(1)).get("type") === "recovery") }
+}) : null;
 
 export function cloudUser(session) {
   const user = session?.user;

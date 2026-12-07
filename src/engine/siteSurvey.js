@@ -8,6 +8,33 @@ export function surveyRect(item, wall) {
   return { x: left, y: top, width, height, margin, depth };
 }
 
+export function surveyPosition(item, rect, wall) {
+  const x = Math.min(Math.max(0, Math.round(rect.x)), Math.max(0, wall.width - rect.width));
+  const y = Math.min(Math.max(0, Math.round(rect.y)), Math.max(0, wall.height - rect.height));
+  return {
+    x: item.fromRight ? Math.max(0, wall.width - x - rect.width) : x,
+    y: item.fromTop ? y : Math.max(0, wall.height - y - rect.height)
+  };
+}
+
+export function resizeSurveyRect(rect, field, value, wall) {
+  if (!Number.isFinite(value)) return rect;
+  if (field === "depth") return { ...rect, depth: Math.max(0, value) };
+  if (field === "width") return { ...rect, width: Math.min(Math.max(1, value), Math.max(1, wall.width - rect.x)) };
+  if (field !== "height") return rect;
+  const bottom = rect.y + rect.height;
+  const height = Math.min(Math.max(1, value), Math.max(1, bottom));
+  return { ...rect, height, y: bottom - height };
+}
+
+export function wallSurveyPoints(form, environmentId, wallId, wall) {
+  return ["installations", "obstacles"].flatMap(group =>
+    Object.entries(form[group] || {}).flatMap(([key, value]) => value?.active
+      ? (value.points || []).filter(point => point.wallId === wallId && point.environmentId === environmentId)
+        .map(point => ({ ...point, group, key, rect: surveyRect(point, wall) })).filter(point => point.rect)
+      : []));
+}
+
 export function overlapsSurveyRect(piece, zone) {
   if (piece.z !== undefined && piece.z > zone.depth + zone.margin) return false;
   return piece.x < zone.x + zone.width + zone.margin &&

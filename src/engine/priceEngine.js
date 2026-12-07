@@ -42,9 +42,15 @@ export async function parsePriceXlsx(file) {
   const buffer = await file.arrayBuffer();
   const entries = await readXlsxAsZip(buffer);
   const sharedStrings = parseSharedStrings(entries["xl/sharedStrings.xml"] || "");
-  const sheet = entries["xl/worksheets/sheet1.xml"];
-  if (!sheet) throw new Error("No se encontro la hoja principal del Excel.");
-  return parsePriceSheet(sheet, sharedStrings);
+  const sheets = Object.entries(entries).filter(([name]) => /^xl\/worksheets\/[^/]+\.xml$/.test(name));
+  const products = new Map();
+  for (const [, sheet] of sheets) {
+    for (const product of parsePriceSheet(sheet, sharedStrings)) {
+      if (!products.has(product.codigo)) products.set(product.codigo, product);
+    }
+  }
+  if (!products.size) throw new Error("No se encontraron productos con codigo, descripcion y precio. Se conserva la lista anterior.");
+  return [...products.values()];
 }
 
 export function calculateBudget({ materials, optimization, catalog = [], priceMap = {}, priceFavorites = [], laborPercent = 70, laborOverride = null, finalPercent = 13 }) {
@@ -291,42 +297,87 @@ function parseSharedStrings(xml) {
 
 function parsePriceSheet(xml, sharedStrings) {
   const doc = new DOMParser().parseFromString(xml, "application/xml");
-  const products = [];
+  const rows = [...doc.getElementsByTagName("row")].map(row => new Map([...row.getElementsByTagName("c")].map(cell => [
+    (cell.getAttribute("r") || "").replace(/\d/g, ""),
+    { value: getCellValue(cell, sharedStrings).trim(), numeric: [null, "n"].includes(cell.getAttribute("t")) }
+  ])));
+  return priceProductsFromRows(rows);
+}
 
-  [...doc.getElementsByTagName("row")].forEach(row => {
-    const data = { codigo: "", descripcion: "", precioTexto: "" };
-    [...row.getElementsByTagName("c")].forEach(cell => {
-      const ref = cell.getAttribute("r") || "";
-      const col = ref.replace(/\d/g, "");
-      const value = getCellValue(cell, sharedStrings);
-      if (col === "A") data.codigo = value;
-      if (col === "B") data.descripcion = value;
-      if (col === "H") data.precioTexto = value;
-    });
-    const price = parsePrice(data.precioTexto);
-    if (data.codigo && data.descripcion && price > 0) {
-      products.push({
-        codigo: data.codigo,
-        descripcion: data.descripcion,
-        precio: price,
-        unidades: detectUnits(data.descripcion)
-      });
+function priceHeaderColumns(row) {
+  const headers = [...row].map(([col, cell]) => [col, normalizeSearch(cell.value)]);
+  const code = headers.find(([, label]) => /^(CODIGO|COD|SKU|REFERENCIA|REF)\b/.test(label));
+  const description = headers.find(([, label]) => /^(DESCRIPCION|PRODUCTO|DETALLE|NOMBRE|ARTICULO)\b/.test(label));
+  const prices = headers.filter(([, label]) => /^(PRECIO|PVP|IMPORTE|LISTA DE PRECIOS)\b/.test(label));
+  const price = prices.find(([, label]) => /PUBLICO|MINORISTA|FINAL|CON IVA/.test(label)) || prices[0];
+  return code && description && price ? [code[0], description[0], price[0]] : null;
+}
+
+function priceProduct(row, columns) {
+  const [codigo, descripcion] = columns.slice(0, 2).map(col => row.get(col)?.value || "");
+  const priceCell = row.get(columns[2]);
+  const precio = priceCell ? parsePrice(priceCell.value, priceCell.numeric) : 0;
+  if (!codigo || !/\p{L}/u.test(descripcion) || precio <= 0) return null;
+  return { codigo, descripcion, precio, unidades: detectUnits(descripcion) };
+}
+
+function previousColumn(column) {
+  let index = 0;
+  for (const char of column) index = index * 26 + char.charCodeAt(0) - 64;
+  let previous = "";
+  for (index--; index > 0; index = Math.floor((index - 1) / 26)) previous = String.fromCharCode(65 + (index - 1) % 26) + previous;
+  return previous;
+}
+
+function resolvePriceColumns(rows, header) {
+  if (rows.some(row => priceProduct(row, header))) return header;
+  const [code, desc, price] = header;
+  const alternatives = [[code, previousColumn(desc), price], [code, desc, previousColumn(price)],
+    [code, previousColumn(desc), previousColumn(price)]]
+    .filter(columns => columns.every(Boolean) && new Set(columns).size === 3)
+    .map(columns => ({ columns, count: rows.filter(row => priceProduct(row, columns)).length }))
+    .sort((a, b) => b.count - a.count);
+  return alternatives[0]?.count >= 3 && alternatives[0].count > (alternatives[1]?.count || 0) ? alternatives[0].columns : header;
+}
+
+export function priceProductsFromRows(rows) {
+  const products = [];
+  const headings = rows.map(priceHeaderColumns);
+  let columns = ["A", "B", "H"];
+  let lastHeader = "";
+  rows.forEach((row, index) => {
+    const header = headings[index];
+    if (header) {
+      const signature = header.join("|");
+      if (signature !== lastHeader) {
+        lastHeader = signature;
+        const next = headings.findIndex((heading, i) => i > index && heading && heading.join("|") !== signature);
+        const samples = rows.slice(index + 1, next < 0 ? undefined : next).filter((_, i) => !headings[index + i + 1]);
+        columns = resolvePriceColumns(samples, header);
+      }
+    } else {
+      const product = priceProduct(row, columns);
+      if (product) products.push(product);
     }
   });
-
   return products;
 }
 
 function getCellValue(cell, sharedStrings) {
+  if (!cell) return "";
   const type = cell.getAttribute("t");
   const value = cell.getElementsByTagName("v")[0]?.textContent || "";
   if (type === "s") return sharedStrings[Number(value)] || "";
-  if (type === "inlineStr") return cell.textContent || "";
+  if (type === "inlineStr") return [...cell.getElementsByTagName("t")].map(node => node.textContent).join("");
   return value;
 }
 
-function parsePrice(value) {
-  const clean = String(value).replace(/\$/g, "").replace(/\s/g, "").replace(/\./g, "").replace(",", ".");
+export function parsePrice(value, numericCell = false) {
+  let clean = String(value).replace(/ARS|\$|\*|\s/gi, "");
+  if (!numericCell) {
+    if (clean.includes(",")) clean = clean.replace(/\./g, "").replace(",", ".");
+    else if (/^\d{1,3}(\.\d{3})+$/.test(clean)) clean = clean.replace(/\./g, "");
+  }
   const number = Number(clean);
   return Number.isFinite(number) ? number : 0;
 }
