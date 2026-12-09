@@ -1,2 +1,2 @@
-Imperio V2 - 2026-12-08 - revision 3
-Guardado compartido, planos y bisagras, porta anafe, render y muebles delante de obstaculos.
+Imperio V2 - 2026-12-08 - revision 4
+Confirmacion de guardado y biblioteca local y en la nube.
