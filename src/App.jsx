@@ -605,9 +605,13 @@ export default function App() {
     });
   }
 
-  async function syncSavedProject(next) {
+  async function syncSavedProject(next, localSaved = true) {
+    const localResult = localSaved ? "La copia de este dispositivo quedó guardada." : "No se pudo actualizar la biblioteca local. El proyecto sigue abierto.";
     if (!cloud || !session?.id || !next.selectedFurnitureType) {
-      setProjectSaveNotice("Guardado solo en este dispositivo.");
+      const reason = !next.selectedFurnitureType ? "Seleccioná un mueble antes de subir el proyecto." :
+        !cloud ? "Esta versión no tiene conexión a Supabase configurada." : "Iniciá sesión para guardar en la nube.";
+      setProjectSaveNotice(localResult);
+      setAppDialog({ title: localSaved ? "Guardado solo en este dispositivo" : "No se pudo guardar", message: `${localResult} ${reason}` });
       return;
     }
     if (cloudSaveInProgress.current) {
@@ -629,27 +633,41 @@ export default function App() {
         save({ ...current, companyProject: link }, { record: false });
       }
       const projects = loadLibraryProjects();
-      saveLibraryProjects(projects.map(record => record.number === next.projectNumber &&
-        record.form?.companyProject?.id === next.companyProject?.id
-        ? { ...record, form: { ...record.form, companyProject: link } } : record));
+      try {
+        saveLibraryProjects(projects.map(record => record.number === next.projectNumber &&
+          record.form?.companyProject?.id === next.companyProject?.id
+          ? { ...record, form: { ...record.form, companyProject: link } } : record));
+      } catch (error) { console.error(error); }
       setProjectSaveNotice("Guardado en la nube de tu empresa.");
+      setAppDialog({ title: "Guardado en la nube", message: "El proyecto ya está disponible en Biblioteca → Proyectos y muebles guardados para tu empresa." });
     } catch (error) {
-      setProjectSaveNotice("Guardado solo en este dispositivo.");
-      setAppDialog({ title: "No se sincronizo el proyecto", message: `La copia local se conserva. ${error.message}`, confirmLabel: "Entendido" });
+      setProjectSaveNotice(localResult);
+      setAppDialog({ title: "No se guardó en la nube", message: `${localResult} ${error.message}`, confirmLabel: "Entendido" });
     } finally {
       cloudSaveInProgress.current = false;
     }
   }
 
+  function saveLocalLibrary(next, summary) {
+    let localSaved = false;
+    try {
+      if (!summary) {
+        const materials = calculateMaterialsFromForm(next);
+        const optimization = calculateBoardOptimization(materials, { ...buildOptimizationSettingsFromMelamine(materials, loadMelamineMetaSnapshot(), loadStoredCatalog()), ...next.productionSettings?.orientation });
+        const budget = calculateBudget({ ...next.productionSettings, materials, optimization, catalog: loadStoredCatalog(), priceMap: loadStoredPriceMap(), priceFavorites: loadStoredPriceFavorites() });
+        summary = { materials, optimization, budget };
+      }
+      saveProjectToLibrary(next, summary);
+      localSaved = true;
+      saveFurnitureToLibrary(next, summary);
+    } catch (error) { console.error(error); }
+    return localSaved;
+  }
+
   function saveCurrentProject() {
     const next = ensureProjectIdentity({ ...form, environments: withPhotoAlignments(form.environments) });
     save(next, { record: false });
-    const materials = calculateMaterialsFromForm(next);
-    const optimization = calculateBoardOptimization(materials, { ...buildOptimizationSettingsFromMelamine(materials, loadMelamineMetaSnapshot(), loadStoredCatalog()), ...next.productionSettings?.orientation });
-    const budget = calculateBudget({ ...next.productionSettings, materials, optimization, catalog: loadStoredCatalog(), priceMap: loadStoredPriceMap(), priceFavorites: loadStoredPriceFavorites() });
-    saveProjectToLibrary(next, { materials, optimization, budget });
-    saveFurnitureToLibrary(next, { materials });
-    void syncSavedProject(next);
+    void syncSavedProject(next, saveLocalLibrary(next));
   }
 
   function resetToNewProject() {
@@ -703,13 +721,8 @@ export default function App() {
       saveNotes: String(values.notes || "").trim()
     });
     save(next, { record: false });
-    const materials = calculateMaterialsFromForm(next);
-    const optimization = calculateBoardOptimization(materials, { ...buildOptimizationSettingsFromMelamine(materials, loadMelamineMetaSnapshot(), loadStoredCatalog()), ...next.productionSettings?.orientation });
-    const budget = calculateBudget({ ...next.productionSettings, materials, optimization, catalog: loadStoredCatalog(), priceMap: loadStoredPriceMap(), priceFavorites: loadStoredPriceFavorites() });
-    saveProjectToLibrary(next, { materials, optimization, budget });
-    saveFurnitureToLibrary(next, { materials });
     setSaveAsDraft(null);
-    void syncSavedProject(next);
+    void syncSavedProject(next, saveLocalLibrary(next));
   }
 
   async function downloadFullProjectPackage(options) {
@@ -745,9 +758,7 @@ export default function App() {
     const aiClientImage = [loadAiClientRender(packagedForm.projectNumber), loadAiClientRender(form.projectNumber || "0")]
       .find(image => image?.dataUrl && (image.signature === aiRenderSignature(packagedForm) || image.signature === aiRenderSignature(form))) || null;
     if (saveToLibrary) {
-      saveProjectToLibrary(packagedForm, { materials, optimization, budget });
-      saveFurnitureToLibrary(packagedForm, { materials });
-      void syncSavedProject(packagedForm);
+      void syncSavedProject(packagedForm, saveLocalLibrary(packagedForm, { materials, optimization, budget }));
     }
     const surveyPhotos = await exportSurveyPhotos(packagedForm.environments).catch(() => {
       setAppDialog({ title: "Fotos no incluidas", message: "No se pudieron leer las fotos del relevamiento. El resto del proyecto se descargará normalmente.", confirmLabel: "Entendido" });
@@ -961,7 +972,8 @@ export default function App() {
                 {view === "plans" ? <PlansView form={form} session={session}
                   onSavePlans={(planEdits, savedPlanIds) => save({ ...form, planEdits, savedPlanIds }, { record: false })}
                   onBrief={() => navigate("brief")} onBack={() => navigate("production")} /> : null}
-                {view.startsWith("library") ? <LibraryView view={view} form={form} save={save} setView={navigate} /> : null}
+                {view.startsWith("library") ? <LibraryView view={view} form={form} save={save} setView={navigate}
+                  user={session} onOpenShared={openCompanyProject} saveNotice={projectSaveNotice} onDialog={setAppDialog} /> : null}
                 {view.startsWith("company") ? <CompanyView client={cloud} user={session}
                   section={view.slice("company".length).toLowerCase()} form={form} project={form.companyProject}
                   onOpen={openCompanyProject} onSaved={project => save({
@@ -2998,7 +3010,7 @@ function GenericFurnitureEditor({ form, save, onBrief, onNext, onLibrary }) {
   );
 }
 
-function LibraryView({ view, form, save, setView }) {
+function LibraryView({ view, form, save, setView, user, onOpenShared, saveNotice, onDialog }) {
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [catalogSearchInput, setCatalogSearchInput] = useState("");
@@ -3015,10 +3027,75 @@ function LibraryView({ view, form, save, setView }) {
   const [libraryNotice, setLibraryNotice] = useState("");
   const [selectedFurnitureIds, setSelectedFurnitureIds] = useState([]);
   const [libraryKind, setLibraryKind] = useState("all");
+  const [sharedProjects, setSharedProjects] = useState([]);
+  const [sharedStatus, setSharedStatus] = useState("");
+  const [refreshShared, setRefreshShared] = useState(0);
+  const [localRevision, setLocalRevision] = useState(0);
+  const [writableCompanies, setWritableCompanies] = useState([]);
+  useEffect(() => {
+    setSharedProjects([]);
+    if (view !== "libraryFurniture" || !cloud || !user?.id) {
+      setSharedStatus(view === "libraryFurniture" ? "Solo se muestran guardados de este dispositivo." : "");
+      return;
+    }
+    let active = true;
+    const api = companyApi(cloud);
+    setSharedStatus("Buscando proyectos en la nube...");
+    api.memberships(user.id).then(async memberships => {
+      const lists = await Promise.all(memberships.map(({ company_id }) => api.list("projects", company_id)));
+      if (active) {
+        setWritableCompanies(memberships.filter(member => ["owner", "editor"].includes(member.role)).map(member => member.company_id));
+        setSharedProjects(lists.flat().filter(project => project.data?.form));
+        setSharedStatus(memberships.length ? "" : "Esta cuenta no tiene una empresa asignada.");
+      }
+    }).catch(error => { if (active) setSharedStatus(`No se pudo cargar la nube: ${error.message}`); });
+    return () => { active = false; };
+  }, [view, user?.id, refreshShared, saveNotice]);
   const catalog = loadStoredCatalog();
   const melamineColors = React.useMemo(() => extractMelamineColors(loadStoredCatalog()), [view, melamineRevision]);
-  const savedProjects = loadLibraryProjects();
-  const savedFurniture = loadLibraryFurniture();
+  const cloudRecords = sharedProjects.filter(project => !project.archived_at).map(project => {
+    const snapshot = project.data.form;
+    return { id: project.id, number: snapshot.projectNumber, name: project.name, client: [snapshot.client?.firstName, snapshot.client?.lastName].filter(Boolean).join(" "),
+      furnitureType: snapshot.selectedFurnitureType, updatedAt: project.updated_at || project.created_at, form: snapshot, shared: project };
+  });
+  const cloudIds = new Set(sharedProjects.map(item => item.id));
+  const localProjects = React.useMemo(() => loadLibraryProjects(), [localRevision, saveNotice, view]);
+  const savedProjects = [...cloudRecords, ...localProjects.filter(item => !cloudIds.has(item.form?.companyProject?.id))];
+  const sharedFurniture = cloudRecords.filter(item => item.furnitureType && item.furnitureType !== "cocina");
+  const savedFurniture = [...sharedFurniture, ...loadLibraryFurniture().filter(item => !cloudIds.has(item.form?.companyProject?.id))];
+
+  async function openShared(project) {
+    try { await onOpenShared(project); }
+    catch (error) { setSharedStatus(error.message); }
+  }
+
+  function confirmRemoveProject(item) {
+    const shared = item.shared;
+    onDialog({
+      title: "Eliminar proyecto",
+      message: shared ? `«${item.name}» dejará de aparecer en la biblioteca de toda la empresa. Sus movimientos vinculados se conservan.` :
+        `«${item.name}» se quitará de este dispositivo. Los ZIP descargados no se borran.`,
+      confirmLabel: "Eliminar", cancelLabel: "Cancelar", tone: "warning",
+      onConfirm: async () => {
+        onDialog(null);
+        try {
+          if (shared) {
+            await companyApi(cloud).archiveProject(shared);
+            setSharedProjects(current => current.map(project => project.id === shared.id
+              ? { ...project, archived_at: new Date().toISOString() } : project));
+          } else {
+            saveLibraryProjects(loadLibraryProjects().filter(project => project.number !== item.number));
+            const furniture = loadLibraryFurniture().filter(entry => entry.number !== item.number);
+            localStorage.setItem(LIBRARY_FURNITURE_KEY, JSON.stringify(furniture));
+            setLocalRevision(value => value + 1);
+          }
+          setLibraryNotice("Proyecto eliminado de la biblioteca.");
+        } catch (error) {
+          onDialog({ title: "No se pudo eliminar el proyecto", message: error.message });
+        }
+      }
+    });
+  }
   const visibleProjects = filterLibraryItems(savedProjects, search);
   const visibleFurniture = filterLibraryItems(savedFurniture, search);
   const visibleCatalog = searchCatalog(catalog, catalogSearch);
@@ -3285,10 +3362,12 @@ function LibraryView({ view, form, save, setView }) {
                 <option value="all">Todos</option><option value="project">Proyectos</option><option value="furniture">Muebles</option>
               </select></label>
               <button type="button" className="secondary" onClick={applyLibrarySearch}>Buscar</button>
+              {cloud && user?.id && <button type="button" className="secondary" onClick={() => setRefreshShared(value => value + 1)}>Actualizar nube</button>}
               <button type="button" onClick={() => setView("newFurniture")}>Crear mueble</button>
               {selectedFurnitureIds.length ? <button type="button" onClick={addSelectedFurnitureToCurrentProject}>Agregar seleccionados ({selectedFurnitureIds.length})</button> : null}
             </div>
             {libraryNotice ? <p className="library-notice">{libraryNotice}</p> : null}
+            {sharedStatus && <p role="status">{sharedStatus}</p>}
           </section>
 
           <section className="library-grid">
@@ -3298,10 +3377,11 @@ function LibraryView({ view, form, save, setView }) {
               <div className="library-card-grid">
                 {visibleProjects.map(project => (
                   <LibraryItemCard
-                    key={project.number}
+                    key={project.id || project.number}
                     item={project}
-                    typeLabel="Proyecto"
-                    onOpen={() => loadSavedForm(project.form, "brief")}
+                    typeLabel={project.shared ? "Proyecto · Nube" : "Proyecto · Local"}
+                    onOpen={() => project.shared ? openShared(project.shared) : loadSavedForm(project.form, "brief")}
+                    onRemove={!project.shared || writableCompanies.includes(project.shared.company_id) ? () => confirmRemoveProject(project) : undefined}
                   />
                 ))}
                 {!visibleProjects.length ? <p>No hay proyectos guardados con esa busqueda.</p> : null}
@@ -3315,8 +3395,8 @@ function LibraryView({ view, form, save, setView }) {
                   <LibraryItemCard
                     key={item.id}
                     item={item}
-                    typeLabel="Mueble"
-                    onOpen={() => loadSavedForm(item.form, "editor")}
+                    typeLabel={item.shared ? "Mueble · Nube" : "Mueble · Local"}
+                    onOpen={() => item.shared ? openShared(item.shared) : loadSavedForm(item.form, "editor")}
                     onAddToProject={() => addFurnitureToCurrentProject(item.form)}
                     selected={selectedFurnitureIds.includes(item.id)}
                     onToggleSelect={() => toggleFurnitureSelection(item.id)}
@@ -5031,7 +5111,7 @@ function layoutModeLabel(mode) {
   return "Cocina lineal";
 }
 
-function LibraryItemCard({ item, typeLabel, onOpen, onAddToProject, selected, onToggleSelect }) {
+function LibraryItemCard({ item, typeLabel, onOpen, onAddToProject, onRemove, selected, onToggleSelect }) {
   const form = item.form || {};
   const placard = form.placard || {};
   const furnitureType = item.furnitureType || form.selectedFurnitureType || "mueble";
@@ -5059,6 +5139,8 @@ function LibraryItemCard({ item, typeLabel, onOpen, onAddToProject, selected, on
         <small>{measureText} · {formatDate(item.updatedAt)}</small>
       </span>
       </button>
+      {onRemove && <button type="button" className="library-tile-action secondary danger" onClick={onRemove}
+        aria-label={`Eliminar ${title}`}>Eliminar</button>}
       {onAddToProject ? (
         <button type="button" className="library-tile-action secondary" onClick={onAddToProject}>
           Agregar al proyecto
