@@ -28,10 +28,10 @@ test("kitchen plans introduce each cabinet before its parts while cutting lists 
     const section = plans.filter(plan => plan.sourceModuleId === id);
     assert.equal(section[0].kind, "kitchen-front-plan");
     assert.equal(section[0].length, 600);
-    assert.ok(section.length > 1);
     assert.ok(section.every((plan, index) => plan.project === name && plan.number === section[0].number + index));
-    assert.equal(section.filter(plan => plan.kind === "side").reduce((count, plan) => count + plan.quantity, 0), 2);
   }
+  assert.equal(plans.filter(plan => plan.kind === "side").reduce((count, plan) => count + plan.quantity, 0), 4);
+  assert.equal(plans.filter(plan => plan.kind === "side").length, 2);
   const board = { item: "Estante", length: 560, width: 500, quantity: 2, color: "Blanco" };
   assert.deepEqual(groupOrderPieces([board, { ...board, quantity: 1 }, { ...board, color: "Roble" }])
     .map(item => [item.color, item.quantity]), [["Blanco", 3], ["Roble", 2]]);
@@ -153,9 +153,25 @@ test("fridge surround has a 700 mm clear width and a hob base has a full-depth f
   assert.equal(fridge.pieces.find(piece => /Travesano trasero/.test(piece.item)).quantity, 4);
   assert.equal(fridge.hardware.find(piece => piece.item === "Regaton 20 mm").quantity, 4);
   assert.ok(!fridge.pieces.some(piece => piece.item === "Piso"));
-  const hob = calculateMaterialsFromForm({ selectedFurnitureType: "bajoMesada", furniture: { modelId: "base-hob", hobCover: true } });
+  const hob = calculateMaterialsFromForm({ selectedFurnitureType: "bajoMesada", furniture: { modelId: "base-hob", hobCover: true, contentMode: "open" } });
   assert.equal(hob.pieces.find(piece => piece.item === "Estante fijo porta anafe").width, 570);
-  assert.equal(hob.pieces.find(piece => piece.item === "Tapa de acceso porta anafe").width, 20);
+  assert.equal(hob.pieces.find(piece => piece.item === "Tapa de acceso porta anafe").width, 160);
+  const module = { id: "hob", type: "bajoMesada", modelId: "base-hob", width: 600, height: 720, depth: 570,
+    contentMode: "drawers", drawerSmall: 3, drawerLarge: 2, topConstruction: "full" };
+  const form = { selectedFurnitureType: "cocina", kitchenLayout: { modules: [module] } };
+  const materials = calculateMaterialsFromForm(form);
+  assert.ok(!materials.pieces.some(piece => piece.item === "Techo"));
+  assert.equal(materials.pieces.filter(piece => /Frente cajon/.test(piece.item)).reduce((sum, piece) => sum + piece.quantity, 0), 1);
+  const [drawing] = generatePiecePlans(form, materials)[0].modules;
+  assert.equal(drawing.fixedShelfDrop, 160);
+  assert.ok(drawing.drawerFronts[0].top > 160);
+  for (const doorCount of [1, 2]) {
+    const doorForm = { ...form, kitchenLayout: { modules: [{ ...module, doorCount, contentMode: "doors", hobCover: true }] } };
+    const doors = calculateMaterialsFromForm(doorForm);
+    assert.equal(doors.pieces.filter(piece => piece.item === "Puerta batiente").reduce((total, piece) => total + piece.quantity, 0), doorCount);
+    assert.equal(doors.pieces.find(piece => piece.item === "Puerta batiente").width, 714);
+    assert.ok(!doors.pieces.some(piece => /Tapa de acceso/.test(piece.item)));
+  }
 });
 
 test("the OTTIMO order groups matching plates with implicit or explicit 18 mm", async () => {
@@ -201,14 +217,14 @@ test("two 1200 mm folding cabinets survive a project ZIP round trip without spli
   const cabinet = { id: "fold-a", type: "alacena", width: 1200, height: 600, depth: 330,
     x: 0, y: 200, contentMode: "doors", doorCount: 1, doorOpening: "folding" };
   const form = { projectNumber: "47", selectedFurnitureType: "cocina",
-    kitchenLayout: { modules: [cabinet, { ...cabinet, id: "fold-b", x: 1200 }] } };
+    kitchenLayout: { modules: [cabinet, { ...cabinet, id: "fold-b", x: 1200, width: 3500 }] } };
   const materials = calculateMaterialsFromForm(form);
   const plans = generatePiecePlans(form, materials);
   const backup = await createProjectPackageBlob({ form, materials, plans });
   const restored = await readProjectBackup({ name: "proyecto.zip", arrayBuffer: () => backup.arrayBuffer() });
   assert.deepEqual(restored.form.kitchenLayout.modules, form.kitchenLayout.modules);
   assert.deepEqual(generatePiecePlans(restored.form, calculateMaterialsFromForm(restored.form))[0].modules
-    .map(({ id, width, folding }) => [id, width, folding]), [["fold-a", 1200, true], ["fold-b", 1200, true]]);
+    .map(({ id, width, folding }) => [id, width, folding]), [["fold-a", 1200, true], ["fold-b", 3500, true]]);
 });
 
 test("folding Alce fronts have two cut pieces and one kit without unconfirmed drill locations", () => {
@@ -984,7 +1000,8 @@ test("double-front island drawers drill from their own front edge", () => {
   const materials = calculateMaterialsFromForm(form);
   const plans = generatePiecePlans(form, materials);
   const sides = plans.filter(plan => plan.cabinetMount?.mounts);
-  assert.equal(sides.length, 2);
+  assert.equal(sides.length, 1);
+  assert.equal(sides[0].quantity, 2);
   for (const side of sides) {
     const front = side.operations.filter(op => op.label === "Guia cajon delantera");
     const rear = side.operations.filter(op => op.label === "Guia cajon trasera");

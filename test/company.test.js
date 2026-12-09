@@ -1,7 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { companyApi } from "../src/state/company.js";
+import { companyApi, companyForProjectSave } from "../src/state/company.js";
 import { financeTotals, projectEntries } from "../src/state/companyLedger.js";
+
+test("cloud saves stay in the linked company and never choose an ambiguous destination", () => {
+  const owner = { company_id: "a", role: "owner" };
+  const editor = { company_id: "b", role: "editor" };
+  const reader = { company_id: "c", role: "viewer" };
+  assert.equal(companyForProjectSave([owner, reader]), "a");
+  assert.equal(companyForProjectSave([owner, editor], { company_id: "b" }), "b");
+  assert.throws(() => companyForProjectSave([owner, reader], { company_id: "c" }), /permiso/);
+  assert.throws(() => companyForProjectSave([owner, editor]), /varias empresas/);
+  assert.throws(() => companyForProjectSave([reader]), /Propietario o Editor/);
+});
 
 test("project ledger separates unassigned movements and totals amounts in cents", () => {
   const entries = [

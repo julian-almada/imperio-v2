@@ -1,5 +1,10 @@
 export const BASE_LEG_HEIGHT = 100;
 export const BREAKFAST_GLIDE_HEIGHT = 20;
+export const HOB_SHELF_DROP = 160;
+
+export function baseFrontHeight(cabinet, height = Number(cabinet.height)) {
+  return cabinet.modelId === "base-hob" && cabinet.contentMode === "drawers" ? height - HOB_SHELF_DROP - BOARD.thickness : height;
+}
 
 export function breakfastGeometry(cabinet, thickness = BOARD.thickness) {
   const height = Math.max(1, cabinet.height - BREAKFAST_GLIDE_HEIGHT);
@@ -58,7 +63,7 @@ export const MICROWAVE_FLOOR_DEPTH = 400;
 
 export function pantryDrawerLayout(furniture) {
   const count = Number(furniture.internalDrawerCount);
-  if (![2, 3].includes(count) || Number(furniture.depth) <= 300 || furniture.contentMode !== "doors") return [];
+  if (![1, 2, 3].includes(count) || Number(furniture.depth) <= 300 || furniture.contentMode !== "doors") return [];
   const height = Number(furniture.height);
   const shelves = Math.max(0, Math.floor(Number(furniture.shelves ?? 4)));
   const bay = height / (shelves + 1);

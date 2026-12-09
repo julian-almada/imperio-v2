@@ -1,3 +1,14 @@
+export function companyForProjectSave(memberships, linkedProject) {
+  const writable = memberships.filter(({ role }) => role === "owner" || role === "editor");
+  if (linkedProject) {
+    if (writable.some(({ company_id }) => company_id === linkedProject.company_id)) return linkedProject.company_id;
+    throw new Error("No tienes permiso para guardar cambios en la empresa de este proyecto.");
+  }
+  if (writable.length === 1) return writable[0].company_id;
+  if (!writable.length) throw new Error("Necesitas el rol Propietario o Editor de una empresa para guardar en la nube.");
+  throw new Error("Perteneces a varias empresas. Elige el destino en Empresa > Proyectos compartidos y comparte el proyecto una vez.");
+}
+
 export function companyApi(client) {
   async function run(query) {
     const { data, error } = await query;
