@@ -50,7 +50,8 @@ export default function CompanyView({ client, user, section, form, project, onOp
       section === "inventory" ? ["stock_items", "stock_moves"] :
       section === "finance" && owner ? ["finance_entries"] : [])];
     if (owner && ["inventory", "finance"].includes(section)) tables.push("manufacturing");
-    Promise.all([api.members(companyId), ...tables.map(name => api.list(name, companyId))])
+    Promise.all([section === "projects" ? api.members(companyId).catch(() => []) : api.members(companyId),
+      ...tables.map(name => api.list(name, companyId))])
       .then(([members, ...lists]) => {
         if (active) setRows({ companyId, section, members, ...Object.fromEntries(tables.map((name, index) => [name, lists[index]])) });
       })
@@ -120,7 +121,7 @@ export default function CompanyView({ client, user, section, form, project, onOp
         const saved = await api.saveProject(companyId, linked, form.projectName || `Proyecto ${form.projectNumber || "sin numero"}`, { form: current, surveyPhotos });
         onSaved(saved);
       })}>{linked ? "Guardar cambios compartidos" : "Compartir proyecto actual"}</button>}
-      <ul>{projects.map(item => <li key={item.id}>
+      <ul>{projects.filter(item => !item.archived_at).map(item => <li key={item.id}>
         <button type="button" className="secondary" disabled={busy} onClick={() => action(() => onOpen(item))}>{item.name}</button>
         {" "}{label(item.author_id)} · Revision {item.revision}
       </li>)}</ul>

@@ -1,2 +1,2 @@
-Imperio V2 - 2026-12-07
-Planos por mueble, lista de corte agrupada, importador mayorista y recuperacion de distribucion.
+Imperio V2 - 2026-12-08 - revision 4
+Confirmacion de guardado y biblioteca local y en la nube.

@@ -8,6 +8,7 @@ import { fittingGuideLength } from "./mountingHardware.js";
 import { blindCornerFront, splitKitchenDoorModule } from "./kitchenDoors.js";
 import { foldingLiftFront, FOLDING_LIFT_KIT } from "./foldingLift.js";
 import { baseDrawerLayout, hiddenCutlerySlot } from "./baseDrawers.js";
+import { baseFrontHeight, HOB_SHELF_DROP } from "./baseCabinet.js";
 import { wardrobeMemberForm, wardrobeMembers } from "./wardrobeAssembly.js";
 import { cabinetSideExposed } from "./cabinetFinishes.js";
 import { BASE_LEG_HEIGHT, breakfastGeometry, kitchenPlinths, pantryDrawerLayout, pulloutAccessory, OVEN_LOWER_TOP, OVEN_UPPER_TOP, MICROWAVE_FLOOR_DEPTH } from "./baseCabinet.js";
@@ -504,6 +505,7 @@ function addUnderLedGrooves(groups, index, count) {
 }
 
 function addKitchenShelfMounts(groups, furniture, type) {
+  if (furniture.modelId === "base-hob") return;
   if (!["bajoMesada", "alacena", "despensero", "escobero", "armario", "sobreArmario", "sobreDespensero", "esquinero", "portaMicroondas"].includes(type)) return;
   if (!groups.pieces.some(piece => /^Estante/i.test(piece.item))) return;
   const count = Math.max(0, Math.min(100, Math.floor(Number(furniture.shelves ??
@@ -678,7 +680,12 @@ function calculateBaseCabinetMaterials(furniture, groups, island = null) {
   const recessedBack = standardBase && furniture.backMount === "inset";
   const caseDepth = Math.max(1, furniture.depth - (plateBack ? BOARD.thickness : 0));
   const frontDepth = rear ? Math.floor(caseDepth / 2) : caseDepth;
-  const splitWidth = !rear && !island && furniture.modelId !== "base-hob" && cabinetContentMode(furniture) !== "drawers" && furniture.width >= 900;
+  const internalDrawers = standardBase && !rear && furniture.modelId !== "base-hob" ? pantryDrawerLayout(furniture) : [];
+  const internalGuideLength = internalDrawers.length ? fittingGuideLength(frontDepth - 50) : null;
+  const drawerBlocks = internalDrawers.map(row => [row.bottom, row.bottom + row.height]);
+  if (internalGuideLength) furniture = { ...furniture, internalGuideLength, drawerBlocks,
+    internalGuideLevels: internalDrawers.map(row => row.bottom + row.height / 2) };
+  const splitWidth = !rear && !island && !internalGuideLength && furniture.modelId !== "base-hob" && cabinetContentMode(furniture) !== "drawers" && furniture.width >= 900;
 
   if (rear) {
     for (const [side, visible, frontSwing, rearSwing] of [
@@ -701,11 +708,11 @@ function calculateBaseCabinetMaterials(furniture, groups, island = null) {
         mounts.length ? { cabinetMount: { mounts, shelfTops: [] } } : {});
     }
   } else {
-    const side = furniture.modelId === "base-hob" ? { ...furniture, mountHeight: furniture.height - 20 } : furniture;
+    const side = furniture.modelId === "base-hob" ? { ...furniture, mountHeight: baseFrontHeight(furniture) } : furniture;
     addCabinetLaterals(groups, "Lateral bajo mesada", furniture.height, caseDepth, side, 2);
   }
   addPiece(groups.pieces, "Piso", internalWidth, caseDepth, 1, furniture.interiorColor);
-  if (furniture.topConstruction === "full" || recessedBack) {
+  if (furniture.modelId !== "base-hob" && (furniture.topConstruction === "full" || recessedBack)) {
     addPiece(groups.pieces, "Techo", internalWidth, caseDepth, 1, furniture.interiorColor);
   } else {
     addPiece(groups.pieces, "Travesano superior", internalWidth, 80, 2, furniture.interiorColor);
@@ -716,10 +723,13 @@ function calculateBaseCabinetMaterials(furniture, groups, island = null) {
 
   if (furniture.modelId === "base-hob") {
     addPiece(groups.pieces, "Estante fijo porta anafe", internalWidth, caseDepth, 1, furniture.interiorColor);
-    if (furniture.hobCover) addPiece(groups.pieces, "Tapa de acceso porta anafe", internalWidth, 20, 1, furniture.frontColor);
+    if (furniture.hobCover && cabinetContentMode(furniture) !== "doors") addPiece(groups.pieces, "Tapa de acceso porta anafe", internalWidth, HOB_SHELF_DROP, 1, furniture.frontColor);
   }
 
   addBaseCabinetFace(furniture, groups, internalWidth, frontDepth, splitWidth, Boolean(rear), standardBase ? (recessedBack ? 29 : 10) : 20, standardBase);
+  if (internalGuideLength) addGenericDrawerSet(groups, internalWidth, frontDepth, furniture.interiorColor, furniture.interiorColor, {
+    smallCount: internalDrawers.length, largeCount: 0, smallFrontHeight: internalDrawers[0].height
+  });
   if (rear) addBaseCabinetFace(rear, groups, internalWidth, caseDepth - frontDepth, false, true);
   if (plateBack) {
     addPiece(groups.pieces, "Fondo de placa isla", furniture.width, furniture.height, 1, furniture.exteriorColor);
@@ -739,7 +749,7 @@ function addBaseCabinetFace(furniture, groups, internalWidth, depth, splitWidth,
   const contentMode = cabinetContentMode(furniture);
   const doorCount = contentMode === "doors" ? Math.max(1, furniture.doorCount || (furniture.width >= 700 ? 2 : 1)) : 0;
   const hasDrawers = contentMode === "drawers";
-  const shelvesPerSpan = hasDrawers ? 0 : Math.max(0, Number(furniture.shelves ?? 1));
+  const shelvesPerSpan = hasDrawers || furniture.modelId === "base-hob" ? 0 : Math.max(0, Number(furniture.shelves ?? 1));
   const shelfQuantity = shelvesPerSpan * (splitWidth ? 2 : 1);
   const shelfWidth = splitWidth ? Math.max(1, (internalWidth - BOARD.thickness) / 2) : internalWidth;
   addPiece(groups.pieces, "Estante", shelfWidth, Math.max(1, depth - shelfInset), shelfQuantity, furniture.interiorColor);
@@ -756,7 +766,7 @@ function addBaseCabinetFace(furniture, groups, internalWidth, depth, splitWidth,
       if (accessory === "bin") addHardware(groups, "Cesto de basura", 1);
       return;
     }
-    const fronts = fitted ? baseDrawerLayout(furniture) : null;
+    const fronts = fitted ? baseDrawerLayout(furniture, baseFrontHeight(furniture)) : null;
     if (fronts && !fronts.length) return;
     const cutlery = fronts && hiddenCutlerySlot({ ...furniture, depth }, fronts);
     addGenericDrawerSet(groups, internalWidth, depth, furniture.frontColor, furniture.interiorColor, {
@@ -778,7 +788,7 @@ function addBaseCabinetFace(furniture, groups, internalWidth, depth, splitWidth,
       addOpeningHardware(groups, furniture.handles, faceWidth, 1, furniture.handleProfile, furniture.handleFinish);
     }
   } else if (doorCount) {
-    const front = furniture.modelId === "base-hob" ? { ...furniture, height: furniture.height - 20 } : furniture;
+    const front = { ...furniture, height: baseFrontHeight(furniture) };
     addCabinetDoors(groups, front, doorCount, 2);
     addOpeningHardware(groups, furniture.handles, front.height - 6, doorCount, furniture.handleProfile, furniture.handleFinish);
   }
@@ -871,7 +881,8 @@ function calculatePantryMaterials(furniture, groups, type) {
   if (internalDrawers.length) addGenericDrawerSet(groups, internalWidth, furniture.depth, furniture.interiorColor, furniture.interiorColor, {
     smallCount: internalDrawers.length, largeCount: 0, smallFrontHeight: internalDrawers[0].height
   });
-  if (doorCount) addCabinetDoors(groups, { ...furniture, drawerBlocks }, doorCount, 4);
+  if (doorCount) addCabinetDoors(groups, { ...furniture, drawerBlocks, shelves: shelfCount,
+    shelfTop: furniture.shelfTop ?? (type === "escobero" && shelfCount === 1 ? 300 : null) }, doorCount, 4);
   addPiece(groups.backs, "Fondo mueble 3mm", Math.max(1, furniture.width - 2), Math.max(1, furniture.height - 2), 1, "Fondo 3mm");
   addHardware(groups, "Paquete patas regulables", 1);
   addHardware(groups, "Posa estante", shelfCount * 4);
@@ -905,7 +916,7 @@ function calculateApplianceCabinetMaterials(furniture, groups, type) {
   const lowerHeight = OVEN_LOWER_TOP;
   const upperHeight = furniture.height - OVEN_UPPER_TOP;
   const lower = { ...furniture, height: lowerHeight, depth: furniture.depth - rearInset, contentMode: doorCount ? "doors" : "drawers", doorCount, shelves: doorCount ? 1 : 0 };
-  addCabinetLaterals(groups, "Lateral porta horno", furniture.height, furniture.depth, { ...lower, mountHeight: lowerHeight, shelves: 0 }, 2);
+  addCabinetLaterals(groups, "Lateral porta horno", furniture.height, furniture.depth, { ...lower, mountHeight: lowerHeight }, 2);
   addPiece(groups.pieces, "Piso", internalWidth, furniture.depth, 1, furniture.interiorColor);
   const upperDoors = upperHeight >= 100 ? (furniture.width > 603 ? 2 : 1) : 0;
   const lateralUpper = furniture.ovenUpperOpening === "side";
@@ -913,16 +924,18 @@ function calculateApplianceCabinetMaterials(furniture, groups, type) {
     upperDoors && !lateralUpper ? { cabinetMount: { lift: true, doorCount: upperDoors, cabinetWidth: furniture.width } } : {});
   if (furniture.height > OVEN_LOWER_TOP)
     addPiece(groups.pieces, "Entrepiso porta horno", internalWidth, furniture.depth - rearInset, furniture.height > OVEN_UPPER_TOP ? 2 : 1, furniture.interiorColor);
-  addBaseCabinetFace(lower, groups, internalWidth, lower.depth, false, false, 10);
+  addBaseCabinetFace(lower, groups, internalWidth, lower.depth, false, false, 10, true);
   if (upperDoors) {
     if (lateralUpper) {
-      const upper = { ...furniture, width: furniture.width, height: upperHeight, doorSwing: furniture.ovenUpperSwing };
+      const upper = { ...furniture, width: furniture.width, height: upperHeight, doorSwing: furniture.ovenUpperSwing,
+        shelves: 1, shelfTop: null };
       addCabinetDoors(groups, upper, upperDoors, 2, "Puerta superior batiente porta horno");
       addOpeningHardware(groups, furniture.handles, upperHeight - 6, upperDoors, furniture.handleProfile, furniture.handleFinish);
       const side = furniture.ovenUpperSwing === "right" ? "derecho" : "izquierdo";
       const pieces = groups.pieces;
       const mark = (piece, suffix) => upperDoors === 2 || suffix === side
-        ? { ...piece, cabinetMount: { ...piece.cabinetMount, upperDoorHeight: upperHeight - 6 } } : piece;
+        ? { ...piece, cabinetMount: { ...piece.cabinetMount, upperDoorHeight: upperHeight - 6,
+          upperHingeBlocks: cabinetHingeBlocks(upper)?.map(block => block.map(y => y + OVEN_UPPER_TOP)) } } : piece;
       const combined = pieces.findIndex(piece => piece.item === "Lateral porta horno");
       if (combined >= 0) {
         const piece = pieces[combined];
@@ -937,12 +950,11 @@ function calculateApplianceCabinetMaterials(furniture, groups, type) {
       addHardware(groups, "Bisagra", upperDoors * 2);
       addHardware(groups, "Brazo amortiguador", upperDoors);
     }
-    const upperShelves = furniture.shelves > 0 ? 1 : 0;
-    addPiece(groups.pieces, "Estante superior porta horno", internalWidth, furniture.depth - rearInset - 10, upperShelves, furniture.interiorColor);
-    addHardware(groups, "Posa estante", upperShelves * 4);
+    addPiece(groups.pieces, "Estante superior porta horno", internalWidth, furniture.depth - rearInset - 10, 1, furniture.interiorColor);
+    addHardware(groups, "Posa estante", 4);
   }
   const centers = [...(doorCount ? [lowerHeight / 2 - 11] : []),
-    ...(upperDoors && furniture.shelves > 0 ? [Math.round(OVEN_UPPER_TOP + upperHeight / 2 - 11)] : [])];
+    ...(upperDoors ? [Math.round(OVEN_UPPER_TOP + upperHeight / 2 - 11)] : [])];
   for (const piece of groups.pieces) if (/^Lateral porta horno/i.test(piece.item)) piece.shelfSupportCenters = centers;
   addFullCabinetBack(furniture, groups, 15);
   addHardware(groups, "Paquete patas regulables", furniture.width >= 900 ? 2 : 1);
@@ -995,10 +1007,25 @@ function addCabinetDoors(groups, furniture, count, hingeCount, label = "Puerta b
     [["left", Math.ceil(count / 2)], ["right", Math.floor(count / 2)]];
   for (const [swing, quantity] of leaves) {
     addDoorPanel(groups, furniture, label, width, height, quantity, {
-      doorSwing: swing, hingeCount, drawerBlocks: furniture.drawerBlocks?.length ? furniture.drawerBlocks : undefined
+      doorSwing: swing, hingeCount, drawerBlocks: cabinetHingeBlocks(furniture)
     });
   }
   addHardware(groups, "Bisagra", count * hingeCount);
+}
+
+function cabinetHingeBlocks(furniture, height = furniture.height) {
+  const count = furniture.modelId === "base-hob" ? 0 : Math.min(100, Math.max(0, Math.floor(Number(furniture.shelves ?? 0))));
+  const blocks = [...(furniture.drawerBlocks || [])];
+  if (furniture.modelId === "base-hob" && cabinetContentMode(furniture) === "doors") {
+    const shelfTop = height - HOB_SHELF_DROP;
+    blocks.push([shelfTop - BOARD.thickness, shelfTop]);
+  }
+  for (let index = 0; index < count; index++) {
+    const fromTop = (count === 1 ? furniture.shelfTop : null) ?? height * (index + 1) / (count + 1);
+    const top = height - fromTop;
+    blocks.push([top - BOARD.thickness, top]);
+  }
+  return blocks.length ? blocks : undefined;
 }
 
 function cabinetDrawerGuideLevels(furniture, height, largeFrontHeight) {
@@ -1023,7 +1050,7 @@ function addCabinetLaterals(groups, item, height, depth, furniture, hingeCount =
   if (hingeCount && guideLength && depth > 300 && cabinetContentMode(furniture) === "drawers") {
     let guideLevels;
     if (item === "Lateral bajo mesada" && pulloutAccessory(furniture)) guideLevels = [53];
-    else if (item === "Lateral bajo mesada" && !furniture.rear && furniture.wallId !== "island") {
+    else if ((item === "Lateral bajo mesada" && !furniture.rear && furniture.wallId !== "island") || item === "Lateral porta horno") {
       const fronts = baseDrawerLayout(furniture, mountHeight);
       const cutlery = hiddenCutlerySlot(furniture, fronts, mountHeight);
       guideLevels = fronts.flatMap((front, index) => index === cutlery?.index ? cutlery.guides : [front.center]);
@@ -1048,7 +1075,7 @@ function addCabinetLaterals(groups, item, height, depth, furniture, hingeCount =
       const internalGuides = furniture.internalGuideLength ? { length: furniture.internalGuideLength, levels: furniture.internalGuideLevels } : null;
       const cabinetMount = hinged || internalGuides ? { swing, hingeCount: hinged ? hingeCount : 0, doorHeight, shelfTops,
         doorInset: furniture.mountHeight ? 3 : undefined,
-        drawerBlocks: furniture.drawerBlocks, internalGuides } : undefined;
+        drawerBlocks: cabinetHingeBlocks(furniture, mountHeight), internalGuides } : undefined;
       addPiece(groups.pieces, `${item} ${side}`, height, depth, 1,
         visible ? furniture.exteriorColor : furniture.interiorColor, { cabinetMount });
     }

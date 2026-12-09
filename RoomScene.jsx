@@ -14,7 +14,7 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
   const controlsRef = useRef(null);
   const [failed, setFailed] = useState(false);
   const [frontsOpen, setFrontsOpen] = useState(false);
-  const [quality, setQuality] = useState(false);
+  const [quality, setQuality] = useState(() => !matchMedia("(pointer: coarse)").matches);
   const [touchOrbit, setTouchOrbit] = useState(false);
   const [panMode, setPanMode] = useState(false);
   const touchOrbitRef = useRef(false);
@@ -223,7 +223,7 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
     key.target.position.copy(center);
     key.position.copy(center).add(new THREE.Vector3(distance * .4, distance * .85, distance * .55));
     key.castShadow = !photoUrl;
-    const mapSize = quality && !matchMedia("(pointer: coarse)").matches ? 2048 : 1024;
+    const mapSize = quality ? Math.min(3072, renderer.capabilities.maxTextureSize) : 1024;
     key.shadow.mapSize.set(mapSize, mapSize);
     Object.assign(key.shadow.camera, { left: -distance / 2, right: distance / 2, top: distance / 2, bottom: -distance / 2, near: 1, far: distance * 3 });
     key.shadow.camera.updateProjectionMatrix();
@@ -426,7 +426,13 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
       orbit.update();
       render();
     };
-    controlsRef.current = { view, zoom, setPan, render, animate, captureRender, selectPanel, updateTouchMode, canvas: renderer.domElement };
+    function toggleCutlery() {
+      const trays = moving.filter(item => item.internalDrawer);
+      const open = trays.some(item => !item.target);
+      for (const tray of trays) tray.target = open ? 1 : 0;
+      animate();
+    }
+    controlsRef.current = { view, zoom, setPan, render, animate, toggleCutlery, captureRender, selectPanel, updateTouchMode, canvas: renderer.domElement };
     const resize = new ResizeObserver(() => {
       const width = Math.max(1, host.clientWidth);
       const height = Math.max(1, host.clientHeight);
@@ -593,6 +599,8 @@ export default function RoomScene({ boxes, lights = NO_LIGHTS, lighting = "off",
         controlsRef.current?.animate(openRef.current);
       }}><span aria-hidden="true" className="room-front-label-size">Cerrar puertas y cajones</span>
         <span>{frontsOpen ? "Cerrar puertas y cajones" : "Abrir puertas y cajones"}</span></button>}
+      {frontsOpen && boxes.some(box => box.motion?.internalDrawer) &&
+        <button type="button" className="secondary" disabled={failed} onClick={() => controlsRef.current?.toggleCutlery()}>Cubierteros ocultos</button>}
     </div>}
     {!photoUrl && captureStatus ? <p role="status">{captureStatus}</p> : null}
     {failed ? <p role="status">Este navegador no pudo iniciar WebGL.</p> : null}

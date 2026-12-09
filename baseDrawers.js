@@ -1,7 +1,7 @@
 export function baseDrawerLayout(cabinet, height = Number(cabinet.height)) {
   const count = value => Math.max(0, Math.min(20, Math.floor(Number(value) || 0)));
-  const small = count(cabinet.drawerSmall);
-  const large = count(cabinet.drawerLarge);
+  const small = cabinet.modelId === "base-hob" ? 0 : count(cabinet.drawerSmall);
+  const large = cabinet.modelId === "base-hob" ? 1 : count(cabinet.drawerLarge);
   const total = small * 140 + large * 285;
   if (!total || !Number.isFinite(height)) return [];
   const gap = cabinet.handles === "none" ? 20 : 4;
@@ -19,7 +19,7 @@ export function baseDrawerLayout(cabinet, height = Number(cabinet.height)) {
 }
 
 export function hiddenCutlerySlot(cabinet, fronts = baseDrawerLayout(cabinet), height = Number(cabinet.height)) {
-  if (!cabinet.hiddenCutlery || Number(cabinet.depth) <= 300) return null;
+  if (cabinet.modelId === "base-hob" || !cabinet.hiddenCutlery || Number(cabinet.depth) <= 300) return null;
   const index = fronts.findIndex(front => front.kind === "large" && front.height >= 230);
   if (index < 0) return null;
   const front = fronts[index];

@@ -5,6 +5,7 @@ import { islandAccess, islandBays } from "./island.js";
 import { blindCornerFront, splitKitchenDoorModule } from "./kitchenDoors.js";
 import { foldingLiftFront } from "./foldingLift.js";
 import { baseDrawerLayout } from "./baseDrawers.js";
+import { baseFrontHeight, HOB_SHELF_DROP } from "./baseCabinet.js";
 import { kitchenSupportHeight, OVEN_UPPER_TOP, pulloutAccessory } from "./baseCabinet.js";
 import { wallSurveyPoints } from "./siteSurvey.js";
 import { islandWorkspaceWidth } from "./kitchenRoom.js";
@@ -140,7 +141,7 @@ export function generatePiecePlans(form, materials, edits = {}) {
 
   const singleModules = ["alacena", "bajoMesada"].includes(furnitureType) ? (form.kitchenLayout?.modules?.length
     ? form.kitchenLayout.modules : [{ ...form.furniture, type: furnitureType }]) : [];
-  const singleDetailed = singleModules.some(module => foldingLiftFront(module.type, module) ||
+  const singleDetailed = singleModules.some(module => module.modelId === "base-hob" || foldingLiftFront(module.type, module) ||
     (module.type === "alacena" && module.doorOpening === "lift" && module.contentMode === "doors") ||
     (module.type === "bajoMesada" && module.contentMode === "drawers"));
   const frontPlans = furnitureType === "cocina"
@@ -164,12 +165,36 @@ export function generatePiecePlans(form, materials, edits = {}) {
     if (!sections.has(id)) sections.set(id, []);
     sections.get(id).push(piece);
   }
+  if (furnitureType === "cocina") deduplicateKitchenDetails(sections);
   const detailPlans = [...sections].flatMap(([id, parts]) => [
-    ...(id ? frontPlans.flatMap(plan => kitchenModuleFront(plan, id, parts[0].project)) : []),
+    ...(id ? frontPlans.flatMap(plan => kitchenModuleFront(plan, id, parts[0]?.project)) : []),
     ...parts
   ]);
   return [...frontPlans, ...perspectivePlans, ...detailPlans]
     .map((plan, index) => ({ ...plan, number: index + 1 }));
+}
+
+function deduplicateKitchenDetails(sections) {
+  const unique = new Map();
+  for (const [owner, parts] of sections) {
+    sections.set(owner, parts.filter(part => {
+      const label = part.kind === "side" ? part.title.replace(/ (izquierdo|derecho)$/i, "") : part.title;
+      const operations = part.operations.map(({ id, ...operation }) => JSON.stringify(operation)).sort();
+      const key = JSON.stringify([label, part.kind, part.length, part.width, part.thickness, part.front,
+        part.backGroove, part.ledGrooves, operations, part.manualNotches]);
+      const existing = unique.get(key);
+      if (!existing) {
+        unique.set(key, part);
+        return true;
+      }
+      if (existing.color !== part.color) existing.color = "Varios";
+      existing.quantity += part.quantity;
+      existing.sources = [...existing.sources, ...part.sources];
+      existing.sourceModuleNames = [...new Set([...existing.sourceModuleNames, ...part.sourceModuleNames])];
+      if (part.kind === "side" && existing.title !== part.title) existing.title = label;
+      return false;
+    }));
+  }
 }
 
 function splitBoardByModule(board) {
@@ -200,7 +225,7 @@ function kitchenModuleFront(plan, id, project) {
   const length = Math.max(...modules.map(module => module.x + module.width)) - left;
   const width = Math.max(...modules.map(module => module.height + kitchenSupportHeight(module.type)));
   return [{
-    ...plan, id: `${plan.id}-modulo-${id}`, project,
+    ...plan, id: `${plan.id}-modulo-${id}`, project: project || modules[0].name || "Mueble",
     title: plan.wall.rearView ? "Vista posterior del mueble" : "Plano frontal del mueble",
     length, width, sourceModuleId: id, sourceModuleName: project,
     sheet: length > width ? { width: 297, height: 210 } : A4_VERTICAL,
@@ -452,10 +477,16 @@ function createKitchenFrontPlans(form = {}) {
           doorCount: face.contentMode === "open" || face.contentMode === "drawers" ? 0 : Number(face.doorCount || 0),
           drawerSmall: face.contentMode && face.contentMode !== "drawers" ? 0 : Number(face.drawerSmall || 0),
           drawerLarge: face.contentMode && face.contentMode !== "drawers" ? 0 : Number(face.drawerLarge || 0),
-          drawerFronts: module.type === "bajoMesada" && module.wallId !== "island" && face.contentMode === "drawers"
-            ? pulloutAccessory(face) ? [{ top: 3, height: module.height - 6 }] : baseDrawerLayout(face, Number(module.height)) : null,
+          drawerFronts: module.type === "portaHorno" && face.contentMode === "drawers"
+            ? baseDrawerLayout(face, OVEN_LOWER_TOP).map(drawer => ({ ...drawer, top: drawer.top + module.height - OVEN_LOWER_TOP }))
+            : module.type === "bajoMesada" && module.wallId !== "island" && face.contentMode === "drawers"
+            ? pulloutAccessory(face) ? [{ top: 3, height: module.height - 6 }] :
+              baseDrawerLayout(face, baseFrontHeight(face, Number(module.height))).map(drawer => ({
+                ...drawer, top: drawer.top + module.height - baseFrontHeight(face, Number(module.height))
+              })) : null,
+          fixedShelfDrop: module.modelId === "base-hob" ? HOB_SHELF_DROP : null,
           modelId: module.modelId,
-          shelves: Number(face.shelves || 0),
+          shelves: module.modelId === "base-hob" ? 0 : Number(face.shelves || 0),
           shelfTop: face.shelfTop ?? null,
         boardBack: board || Boolean(wall.rearView && !module.rear && module.islandBack === "board")
         };
@@ -546,7 +577,7 @@ function withKitchenReferences(plan, operations) {
   if (plan.furnitureType === "placard") return operations;
   if (plan.cabinetMount?.upperDoorHeight) {
     const swing = plan.title.endsWith("derecho") ? "right" : "left";
-    const levels = kitchenHingeLevels(plan.cabinetMount.upperDoorHeight, 2, swing, [], OVEN_UPPER_TOP + 3);
+    const levels = kitchenHingeLevels(plan.cabinetMount.upperDoorHeight, 2, swing, plan.cabinetMount.upperHingeBlocks, OVEN_UPPER_TOP + 3);
     operations = [...operations, ...levels.flatMap((level, index) => [20, 53].map((offset, screw) =>
       makeHole(`base-bisagra-superior-${index}-${screw}`, plan.width - offset, Math.round(level) + OVEN_UPPER_TOP + 3, 2, "Base bisagra superior")))];
   }
@@ -1337,8 +1368,8 @@ function doorHingeLevelsFromBottom(height, count, swing = "left") {
     .map(levelFromBottom => Math.min(Number(height || 1) - 12, Math.max(12, levelFromBottom)));
 }
 
-function kitchenHingeLevels(height, count, swing, blocks, inset) {
-  const levels = doorHingeLevelsFromBottom(height, count, swing);
+function kitchenHingeLevels(height, count, _swing, blocks, inset) {
+  const levels = doorHingeLevelsFromBottom(height, count);
   if (!blocks?.length) return levels;
   const placed = [];
   for (const nominal of levels) {

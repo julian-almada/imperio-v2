@@ -67,6 +67,7 @@ export function splitKitchenDoorModule(module) {
   if (module.keepManualWidth) return [module];
   if (module.type === "isla") return [module];
   if (blindCornerFront(module)) return [module];
+  if (foldingLiftFront(module.type, module)) return [module];
   const width = Number(module.width);
   if (!Number.isFinite(width) || width <= 0) return [module];
   const doorCount = face => {
@@ -76,7 +77,7 @@ export function splitKitchenDoorModule(module) {
   };
   const frontDoors = doorCount(module);
   const rearDoors = doorCount(module.rear);
-  const counts = [foldingLiftFront(module.type, module) ? 1 : frontDoors, rearDoors].filter(Boolean);
+  const counts = [frontDoors, rearDoors].filter(Boolean);
   if (!counts.length) return [module];
   // The existing door formula subtracts 3 mm from each leaf.
   const maxWidth = Math.min(...counts) * (MAX_DOOR_WIDTH + 3);
